@@ -84,8 +84,8 @@ APP_DIR holds the app (app.h, app.c, its sources) and its fm1.toml:
                              (the default) the master alone, to the computer the device a build without this presents;
                              MIX N channels, the master on 1 and 2, the app's own on 3..N; TRACKS N channels, all the app's
                              (plat_usb_ch), with the channels' names. A change re-enumerates the FM-1 (off the bus, back
-                             within a second). 44.1 kHz only; the ring takes 2 N bytes a frame whatever is shown (768 frames
-                             with FM1B_UAC_DEEP: 15 KB at 10)
+                             within a second). 44.1 kHz only; the ring takes 2 N bytes a frame whatever is shown, as many
+                             frames as a 2-channel build's (512; 1024 with FM1B_UAC_DEEP: 20 KB at 10, in the pool)
   usb_audio_first = true     the USB audio streaming interfaces listed first in the audio control collection
                              (felucca-bsp FELUCCA_UAC_AS_FIRST, from Felucca 1.5.1): macOS then shows the FM-1 as an audio
                              device beside its MIDI; bcdDevice +0.08 (a changed device to the computer). Not enough

@@ -159,9 +159,22 @@ static volatile uint32_t fm1_ms;  /* milliseconds since boot (TIMER4-based, TIME
 #endif
 #ifndef FM1B_UAC_DEEP
 #define FM1B_UAC_DEEP 0           /* 1: the USB audio input holds a half more (renders past ~40 % of their time
-                                   * otherwise run its ring dry: holds in the recording); its 4 KB ring in the pool */
+                                   * otherwise run its ring dry: holds in the recording); its 4 KB ring in the pool
+                                   * (N channels: 2 N KB) */
 #endif
 #define FELUCCA_UAC_DEEP FM1B_UAC_DEEP
+#if FM1B_UAC_CH > 2 && !defined(FELUCCA_UAC_RING_FRAMES)
+/* N channels: the ring as many frames as the 2-channel build's (felucca-bsp's usb.c UA_N: 1024 deep, 512 not), not
+ * felucca-bsp's least for N (768 deep). A render feeds it only with room for its whole half (uac_render_start), and
+ * each hold leaves the frames in hand higher for good: at 768 a few late renders pass the 512 that leaves, and
+ * STEREO then drops 5.8 ms halves where the stereo build (3.4) does not; at 1024 it has the stereo build's headroom,
+ * MIX and TRACKS too (felucca-bsp tests/uac_tracks_test.c's overload). 2 N bytes a frame: deep, 20 KB at 10 */
+#if FM1B_UAC_DEEP
+#define FELUCCA_UAC_RING_FRAMES 1024u
+#else
+#define FELUCCA_UAC_RING_FRAMES 512u
+#endif
+#endif
 #ifndef FM1B_UAC_RING_POOL
 #define FM1B_UAC_RING_POOL 0      /* 1: the USB audio input's ring (2 KB; deep: 4) in the pool, not in RAM (an app whose
                                    * RAM is full: fm1-radio) */
