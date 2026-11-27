@@ -266,20 +266,23 @@ void fm1_timer5_irq(void)
      * falls inside the render waits for the first tick outside it, as it did before the nesting. */
     if (sub % FM1B_T5_USB_DIV == 0u) {
         usb_due = 1;
-#if FELUCCA_UAC && FELUCCA_UAC_CH == 2
+#if FELUCCA_UAC
         /* the USB audio stream cannot wait for the render (one packet per 1 ms frame, a render takes
          * up to ~11.6 ms): it runs nested too. It touches only EP4 (INDEX is set on every access) and
-         * the consumer side of its ring, and usb_poll never runs nested, so the two never interleave */
-        if (fm1b_dbg.in_audio)
+         * the consumer side of its ring, and usb_poll never runs nested, so the two never interleave.
+         * usb_audio_channels shown as STEREO (plat_usb_tracks): the same, as a 2-channel build */
+        if (!UAC_WIDE && fm1b_dbg.in_audio)
             uac_service();
 #endif
     }
 #if FELUCCA_UAC && FELUCCA_UAC_CH > 2
-    /* usb_audio_channels: every tick (0.1 ms: TIMER5 stays at 10 kHz whatever input_hz), nested in the render or not
-     * (outside it, but for the ticks usb_poll runs: it services the stream itself). A packet of 10 channels takes ~0.6 ms on the bus: polled at 2 kHz, the next
-     * was often queued after the next frame's IN, which then found none (on an FM-1: 38,400 frames/s instead of
-     * 44,100, the ring overflowing, halves dropped: crackles and a lower pitch). The stall count: FELUCCA_UAC_STALL_POLLS */
-    if (fm1b_dbg.in_audio || !usb_due)
+    /* usb_audio_channels shown as N (MIX, TRACKS): every tick (0.1 ms: TIMER5 stays at 10 kHz whatever input_hz), nested
+     * in the render or not (outside it, but for the ticks usb_poll runs: it services the stream itself). A packet of 10
+     * channels takes ~0.6 ms on the bus: polled at 2 kHz, the next was often queued after the next frame's IN, which
+     * then found none (on an FM-1: 38,400 frames/s instead of 44,100, the ring overflowing, halves dropped: crackles and
+     * a lower pitch). The stall count: FELUCCA_UAC_STALL_POLLS_MC. (The mode changes only while USB is off the bus:
+     * uac_service does nothing then) */
+    if (UAC_WIDE && (fm1b_dbg.in_audio || !usb_due))
         uac_service();
 #endif
     if (usb_due && !fm1b_dbg.in_audio) {
@@ -295,9 +298,22 @@ void fm1_timer5_irq(void)
 #else
     if (sub % FM1B_T5_APP_DIV == 0u) {
 #endif
+#if FELUCCA_UAC && FELUCCA_UAC_CH > 2
+        const int wide = UAC_WIDE;                  /* N channels shown: the stream serviced either side of the app's
+                                                     * tick, which holds up the next ticks while it runs (a 900-byte
+                                                     * packet leaves ~0.3 ms between its IN's end and the next IN). Each
+                                                     * returns at once while its packet is still queued (it counts as a
+                                                     * poll: the stall's 200 then ~17 ms) */
+        if (wide)
+            uac_service();
+#endif
         in_tick = 1;
         app_tick();
         in_tick = 0;
+#if FELUCCA_UAC && FELUCCA_UAC_CH > 2
+        if (wide)
+            uac_service();
+#endif
     }
 #endif
     if (++sub == FM1B_T5_WRAP)
@@ -540,8 +556,18 @@ static char *log_dec(char *b, uint32_t v)            /* v in decimal at b; the e
  * F0 7D 4C 47 <ASCII> F7: the last crash (count, vector, pc, rets, sp, uptime), the crash history kept in flash (its
  * records, the oldest first, in crashlog.c's form: it survives a power-off), the supplies' registers (rails), the
  * power setup's and the clock's as the boot loader left them, then
- * Bluetooth's log, the oldest first (it survives a reset), the cache RAM's test (FM1B_CACHE_RAM) and the app's own
- * lines (APP_LOG); "end" last.
+ * Bluetooth's log, the oldest first (it survives a reset), the input timer's and the render's lines ("gap .. late ..
+ * tick .." / "lock .. from ..", "audio .. max .." / "of .. late .."), the USB audio input's (FELUCCA_UAC), the cache
+ * RAM's test (FM1B_CACHE_RAM) and the app's own lines (APP_LOG); "end" last.
+ * The USB audio input's lines, felucca-bsp's usb.c counters since the start, hex as the others:
+ *   usb MODE pkts HEX miss HEX         what the computer is shown (STEREO, MIX, TRACKS: plat_usb_tracks), the packets
+ *                                      sent, the IN tokens that found none queued
+ *   hold HEX over HEX stall HEX        the ring run dry (the packet held its last frame), full (a render dropped), the
+ *                                      computer gone quiet over ~20 ms while recording
+ *   relock HEX adj HEX/HEX             the packets' clock loop started over (a jump, a long wait), the packets a frame
+ *                                      longer / shorter than the pattern
+ *   fill HEX..HEX                      the frames in hand a packet found, least .. most, in the last stream
+ *                                      (FFFFFFFF..00000000: none yet in it)
  * The crash history alone, for a program: F0 7D 4C 48 F7 ("LH") asks; one frame a record, F0 7D 4C 48 <ASCII> F7,
  *   crash I/N n COUNT vec HEX pc HEX rets HEX sp HEX ms DEC emu HEX dbg HEX psr HEX build HEX seq DEC
  *   regs I/N r0 HEX .. r15 HEX usp HEX ssp HEX (when the record has the registers)
@@ -790,6 +816,35 @@ static int log_frame(const uint8_t *p, uint32_t n)
         fm1b_dbg.max_us = 0;
         fm1b_dbg.late = 0;
     }
+#if FELUCCA_UAC
+    {   /* the USB audio input (felucca-bsp's usb.c uac, since the start; the words above log_line_send): four lines */
+        static const char *const M[3] = {"STEREO", "MIX", "TRACKS"};
+        static const char *const L[10] = {" pkts ", " miss ", "hold ", " over ", " stall ", "relock ", " adj ", "/",
+                                          "fill ", ".."};
+        const uint32_t v[10] = {uac.pkts, uac.missed, uac.underruns, uac.overruns, uac.stalls, uac.relocks,
+                                uac.adj_up, uac.adj_down, uac.fill_lo, uac.fill_hi};
+        uint32_t i, m = usb_uac_mode();
+        const char *l;
+        q = b;
+        for (l = "usb "; *l;)
+            *q++ = *l++;
+        for (l = M[m < 3u ? m : 0u]; *l;)
+            *q++ = *l++;
+        for (i = 0; i < 10u; i++) {
+            if (i == 2u || i == 5u || i == 8u) {     /* (a frame holds ~40 characters) */
+                *q = 0;
+                log_line_send(b);
+                q = b;
+            }
+            for (l = L[i]; *l;)
+                *q++ = *l++;
+            hexs(q, v[i]);
+            q += 8;
+        }
+        *q = 0;
+        log_line_send(b);
+    }
+#endif
 #if FM1B_BLE
     {
         extern uint32_t shim_off_max, shim_off_from;

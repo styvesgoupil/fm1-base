@@ -54,7 +54,8 @@
 /* The input scan's rate (fm1.toml input_hz: FM1B_INPUT_HZ, felucca-bsp's FM1_INPUT_HZ: keys, knobs and LEDs, one column
  * a tick) and TIMER5's (FM1B_T5_HZ), which also polls USB and runs the app's tick. TIMER5 never runs slower than
  * 2 kHz, so USB is polled at 2 kHz or more at every input rate (MIDI as before, USB audio's one packet per 1 ms frame
- * with a poll to spare); with usb_audio_channels it stays at 10 kHz (the stream serviced every 0.1 ms). The scan then
+ * with a poll to spare); with usb_audio_channels it stays at 10 kHz (the stream serviced every 0.1 ms while N channels
+ * are shown, plat_usb_tracks; in STEREO at 2 kHz, as a 2-channel build at 10000). The scan then
  * runs on 1 tick in FM1B_T5_SCAN_DIV (input_hz 1000: every other 2 kHz tick).
  *   input_hz  TIMER5  scan       USB poll        app tick
  *   10000     10 kHz  each tick  each 5th: 2 kHz each 10th
@@ -148,11 +149,13 @@ static volatile uint32_t fm1_ms;  /* milliseconds since boot (TIMER4-based, TIME
 #endif
 #define FELUCCA_UAC_OUT FM1B_UAC_OUT
 #ifndef FM1B_UAC_CH
-#define FM1B_UAC_CH 2             /* the USB audio input's channels: the master, and the app's on 3..N (plat_usb_ch) */
+#define FM1B_UAC_CH 2             /* the USB audio input's channels, N: shown as the master alone (STEREO, the default),
+                                   * or N with the app's (plat_usb_tracks, plat_usb_ch) */
 #endif
 #define FELUCCA_UAC_CH FM1B_UAC_CH
 #if FM1B_UAC_CH > 2
-#define FELUCCA_UAC_STALL_POLLS 200u     /* the stream serviced every 10 kHz tick (main_fm1.c): 20 ms of polls */
+#define FELUCCA_UAC_STALL_POLLS_MC 200u  /* N channels shown: the stream serviced every 10 kHz tick (main_fm1.c), 20 ms of
+                                          * polls (STEREO: at 2 kHz, felucca-bsp's 40, as a 2-channel build) */
 #endif
 #ifndef FM1B_UAC_DEEP
 #define FM1B_UAC_DEEP 0           /* 1: the USB audio input holds a half more (renders past ~40 % of their time

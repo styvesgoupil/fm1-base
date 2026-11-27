@@ -519,7 +519,8 @@ int16_t *plat_usb_ch(uint32_t off, uint32_t *run);
  *   PLAT_USB_MIX (1)     N channels: the master on 1 and 2, the app's own on 3..N (plat_usb_ch's p[0] is channel 3)
  *   PLAT_USB_TRACKS (2)  N channels, all the app's, no master (plat_usb_ch's p[0] is channel 1)
  * names: N ASCII strings (31 characters at most), the channels' names a computer may show (the input terminal's channel
- * names: MIX names 3..N, TRACKS 1..N; names[0] is always channel 1's), kept by pointer (static storage); NULL: none.
+ * names: MIX names 3..N, TRACKS 1..N; names[0] is always channel 1's), kept by pointer (static storage), their text
+ * never changed in place (other names: another array, given again); NULL: none.
  * In app_init, before USB starts: taken as it is. Later (main loop): a change (the mode, or in MIX and TRACKS the names'
  * text) drops the FM-1 off the bus and it comes back within about a second as the other device; the same again: nothing.
  * An unknown mode is STEREO. Without usb_audio_channels > 2 (and on the web): nothing, always PLAT_USB_STEREO */

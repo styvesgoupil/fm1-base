@@ -39,6 +39,9 @@ run trs sh -c "$CC -O2 -w -Ibsp/chip -Ibsp/boards/fm1 -Idevice -o $OUT/trs_test 
 run uac-mix sh -c "$CC -std=c99 -O2 -w -Ibsp/chip -Ibsp/boards/fm1 -o $OUT/uac_mix_test tests/uac_mix_test.c && \
     $OUT/uac_mix_test && $CC -std=c99 -O2 -w -Ibsp/chip -Ibsp/boards/fm1 -DTEST_NO_OUT -o $OUT/uac_mix_test_noout \
     tests/uac_mix_test.c && $OUT/uac_mix_test_noout"
+# usb_audio_channels shown at run time (plat_usb_tracks: felucca-bsp's usb_uac_switch): STEREO the 2-channel build byte
+# for byte (descriptors, strings, packets), MIX and TRACKS with their names, a change off the bus and back
+[ -f bsp/tests/run_uac_tracks_test.sh ] && run uac-tracks env CC="$CC" UAC_TRACKS_TEST_SANITIZE= sh bsp/tests/run_uac_tracks_test.sh
 # plat_lock / plat_unlock over a simulated interrupt enable: inside an interrupt they leave interrupts off
 run lock sh -c "$CC -std=c99 -Wall -Wextra -Werror -O2 -Idevice -o $OUT/lock_test tests/lock_test.c && $OUT/lock_test"
 # shim_irq_save / shim_irq_restore (the radio's) over a simulated interrupt enable: inside an interrupt they leave

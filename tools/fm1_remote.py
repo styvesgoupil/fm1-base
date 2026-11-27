@@ -16,7 +16,10 @@ or by a program (an agent). Needs mido with python-rtmidi.
     screen                                  what is on the screen, in words (the screen reader's channel)
     log                                     the last crash, the registers at the last four, the crash history kept
                                             in flash, the supplies, the clock as the boot loader left it, and the
-                                            radio's log (all survive a restart; the history a power-off too)
+                                            radio's log (all survive a restart; the history a power-off too); the
+                                            input timer, the render, and the USB audio input's counters ("usb MODE
+                                            pkts .. miss ..", "hold .. over .. stall ..", "relock .. adj ../..",
+                                            "fill ....": device/main_fm1.c, above log_line_send, says the words)
     crashes [--clear]                       the crash history kept in flash (the newest 8, oldest first: it
                                             survives a power-off; an install starts it again), each crash's pc
                                             and rets as function+offset with --elf; --clear erases it

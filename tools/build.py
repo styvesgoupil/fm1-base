@@ -79,9 +79,13 @@ APP_DIR holds the app (app.h, app.c, its sources) and its fm1.toml:
                              app keeps its own stand-in there (without FM1B_BT_AUDIO)
   usb_audio_in = true        the FM-1 recordable over USB (FM1B_UAC; the default: true)
   usb_audio_out = true       a computer plays through the FM-1 over USB (FM1B_UAC_OUT; the default: true)
-  usb_audio_channels = 10    the USB audio input's channels, 4, 6, 8 or 10 (the default 2: the master alone): the master on 1 and
-                             2, the app's own on 3..N (FM1B_UAC_CH: plat_usb_ch in plat.h; felucca-bsp FELUCCA_UAC_CH).
-                             44.1 kHz only; the ring takes 2 N bytes a frame (768 frames with FM1B_UAC_DEEP: 15 KB at 10)
+  usb_audio_channels = 10    the USB audio input's channels, 4, 6, 8 or 10 (the default 2: the master alone), shown as the app
+                             picks at run time (plat_usb_tracks in plat.h; felucca-bsp FELUCCA_UAC_CH, usb_uac_switch): STEREO
+                             (the default) the master alone, to the computer the device a build without this presents;
+                             MIX N channels, the master on 1 and 2, the app's own on 3..N; TRACKS N channels, all the app's
+                             (plat_usb_ch), with the channels' names. A change re-enumerates the FM-1 (off the bus, back
+                             within a second). 44.1 kHz only; the ring takes 2 N bytes a frame whatever is shown (768 frames
+                             with FM1B_UAC_DEEP: 15 KB at 10)
   usb_audio_first = true     the USB audio streaming interfaces listed first in the audio control collection
                              (felucca-bsp FELUCCA_UAC_AS_FIRST, from Felucca 1.5.1): macOS then shows the FM-1 as an audio
                              device beside its MIDI; bcdDevice +0.08 (a changed device to the computer). Not enough
@@ -209,8 +213,9 @@ APP_DIR holds the app (app.h, app.c, its sources) and its fm1.toml:
                              the mid level brighter (fm1_input.h). USB is never polled slower: TIMER5 stays at 2 kHz
                              or more (1000: the scan on every other tick of 2 kHz), so USB MIDI and USB audio work as
                              at 10000; with usb_audio_channels TIMER5 stays at 10 kHz (the stream serviced every
-                             0.1 ms) and only the scan's work is freed. midi_stamp's stamps are within half a TIMER5
-                             tick (0.1 ms at 5000, 0.25 at 2000 and 1000). Velocity and pressure (lib/touch) read each
+                             0.1 ms while N channels are shown, at 2 kHz in STEREO) and only the scan's work is
+                             freed. midi_stamp's stamps are within half a TIMER5 tick (0.1 ms at 5000, 0.25 at 2000
+                             and 1000). Velocity and pressure (lib/touch) read each
                              key every two frames (4.4 ms at 5000 instead of 2.2): a note's velocity comes that much
                              later, and the readings were measured at 10000 only. Below 5000 the build warns. The
                              SMK-37 (board "smk37"): 10000 only, refused otherwise (its boards/smk37/fm1_input.h counts
@@ -1484,8 +1489,9 @@ def touch_app():
 
 
 def usb_audio_channels():
-    """fm1.toml usb_audio_channels: the USB audio input's channels, 2 (the default: the master) or 4, 6, 8, 10 (the app's own
-    on 3..N: plat_usb_ch; felucca-bsp FELUCCA_UAC_CH, 44.1 kHz only)"""
+    """fm1.toml usb_audio_channels: the USB audio input's channels, 2 (the default: the master) or 4, 6, 8, 10 (shown at run
+    time as the master alone, STEREO, the default, or N channels with the app's own: plat_usb_tracks, plat_usb_ch;
+    felucca-bsp FELUCCA_UAC_CH, 44.1 kHz only)"""
     n = CONF.get("usb_audio_channels", 2)
     if isinstance(n, bool) or not isinstance(n, int) or n not in (2, 4, 6, 8, 10):
         raise SystemExit(f"fm1.toml usb_audio_channels {n!r}: 2, 4, 6, 8 or 10")

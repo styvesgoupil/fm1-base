@@ -315,10 +315,13 @@ uint32_t plat_usb_play_in(uint32_t *peak) { return uac_out_in(peak); }   /* (fel
 uint32_t plat_usb_play_in(uint32_t *peak) { *peak = 0; return 0; }
 #endif
 #if FM1B_UAC && FM1B_UAC_CH > 2
+/* the USB audio input's tracks (felucca-bsp's usb.c usb_uac_switch: its UAC_STEREO / UAC_MIX / UAC_TRACKS are plat.h's
+ * modes); plat_usb_ch by the mode shown (uac_ch_frame: NULL in STEREO, p[0] channel 3 in MIX, 1 in TRACKS) */
+_Static_assert(PLAT_USB_STEREO == UAC_STEREO && PLAT_USB_MIX == UAC_MIX && PLAT_USB_TRACKS == UAC_TRACKS,
+               "plat.h's USB tracks are usb.c's");
 int16_t *plat_usb_ch(uint32_t off, uint32_t *run) { return uac_ch_frame(off, run); }
-/* (until felucca-bsp presents the tracks at run time: the N-channel device, MIX, as built) */
-void plat_usb_tracks(uint32_t mode, const char *const *names) { (void)mode, (void)names; }
-uint32_t plat_usb_tracks_now(void) { return PLAT_USB_MIX; }
+void plat_usb_tracks(uint32_t mode, const char *const *names) { usb_uac_switch(mode, names); }
+uint32_t plat_usb_tracks_now(void) { return usb_uac_mode(); }
 #else
 int16_t *plat_usb_ch(uint32_t off, uint32_t *run) { (void)off; *run = 0; return 0; }
 void plat_usb_tracks(uint32_t mode, const char *const *names) { (void)mode, (void)names; }
