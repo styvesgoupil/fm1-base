@@ -28,8 +28,12 @@
  *   usbplay N | usbplay off      the computer plays through the FM-1 (usb_audio_out): a packet each millisecond, its
  *                                loudest sample N (0..32768; 0 a silent stream), or none (plat_usb_play_in)
  *   wav FILE | wavstop           start / stop recording the output
- *   usbwav FILE | usbwavstop     start / stop recording the USB audio input as a computer gets it: usb_audio_channels
- *                                (FM1B_UAC_CH) of 16 bits, the master on 1 and 2, the app's own after it (plat_usb_ch)
+ *   usbwav FILE | usbwavstop     start / stop recording the USB audio input as a computer gets it, 16 bits, as
+ *                                plat_usb_tracks shows it when the recording starts (its channel count kept to the end):
+ *                                STEREO 2 channels, the master; MIX usb_audio_channels (FM1B_UAC_CH), the master on 1 and
+ *                                2, the app's own after it (plat_usb_ch); TRACKS as many, all the app's. A change of mode
+ *                                prints "usb MODE (plat_usb_tracks): the FM-1 off the bus and back" (expect usb_tracks,
+ *                                usb_reconnects); the recording goes on with the new mode's frames, cut or padded
  *   peakreset                    restart the output peak (expect peak_db_min / peak_db_max)
  *   shot FILE.png                save the screen
  *   leds                         print the lit buttons and keys (keys: # bright, + dim)
@@ -1404,27 +1408,68 @@ uint32_t plat_usb_play_in(uint32_t *peak)
     usb_play_peak = 0;
     return usb_play_pkts;
 }
-#if FM1B_UAC_CH > 2
-static int16_t usb_ch[APP_BLOCK][FM1B_UAC_CH];      /* plat_usb_ch: the block's frames (1 and 2 the master, after it) */
+#if FM1B_UAC_CH > 2 && !defined(PLAT_WEB)
+/* plat_usb_tracks: what the computer is shown, as the device's usb.c does it (the master alone, the master and the app's
+ * channels, or all the app's); a change after app_init is the FM-1 leaving the bus and coming back (a line printed,
+ * expect usb_reconnects), a restart starts again from STEREO. The recording (usbwav) has the channels of the mode it
+ * began in */
+static uint32_t usb_mode, usb_reconnects;
+static const char *const *usb_names;
+static uint8_t usb_started;                         /* (app_init has returned: USB runs) */
+static int usb_names_same(const char *const *a, const char *const *b)
+{
+    uint32_t c;
+    if (!a || !b)
+        return a == b;
+    for (c = 0; c < FM1B_UAC_CH; c++)
+        if (strncmp(a[c] ? a[c] : "", b[c] ? b[c] : "", 31))
+            return 0;
+    return 1;
+}
+void plat_usb_tracks(uint32_t mode, const char *const *names)
+{
+    static const char *const MODE[3] = {"STEREO", "MIX", "TRACKS"};
+    if (mode > PLAT_USB_TRACKS)
+        mode = PLAT_USB_STEREO;
+    if (mode == usb_mode && (mode == PLAT_USB_STEREO || usb_names_same(names, usb_names))) {
+        usb_names = names;
+        return;
+    }
+    usb_mode = mode;
+    usb_names = names;
+    if (usb_started) {
+        usb_reconnects++;
+        printf("  usb %s (plat_usb_tracks): the FM-1 off the bus and back, at %u ms\n", MODE[mode], now_ms);
+    }
+}
+uint32_t plat_usb_tracks_now(void) { return usb_mode; }
+static int16_t usb_ch[APP_BLOCK][FM1B_UAC_CH];      /* the block's frames as the computer gets them */
 int16_t *plat_usb_ch(uint32_t off, uint32_t *run)
 {
-    if (off >= APP_BLOCK) {
+    if (off >= APP_BLOCK || usb_mode == PLAT_USB_STEREO) {
         *run = 0;
         return 0;
     }
     *run = APP_BLOCK - off;
-    return &usb_ch[off][2];
+    return &usb_ch[off][usb_mode == PLAT_USB_TRACKS ? 0 : 2];
 }
-static void usb_ch_master(const int32_t *blk)       /* the master into 1 and 2, as the device's tap takes it */
+static void usb_ch_master(const int32_t *blk)       /* the master into 1 and 2, as the device's tap takes it (not in
+                                                     * TRACKS: the app's there) */
 {
+    if (usb_mode == PLAT_USB_TRACKS)
+        return;
     for (uint32_t i = 0; i < APP_BLOCK; i++)
         for (uint32_t c = 0; c < 2u; c++) {
             int32_t v = (blk[2u * i + c] + 128) >> 8;
             usb_ch[i][c] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
         }
 }
+#define USB_WAV_CH (usb_mode == PLAT_USB_STEREO ? 2u : FM1B_UAC_CH)   /* a recording's channels, fixed as it begins */
 #else
 int16_t *plat_usb_ch(uint32_t off, uint32_t *run) { (void)off; *run = 0; return 0; }
+void plat_usb_tracks(uint32_t mode, const char *const *names) { (void)mode, (void)names; }
+uint32_t plat_usb_tracks_now(void) { return PLAT_USB_STEREO; }
+#define USB_WAV_CH 2u
 #endif
 
 /* flash: one buffer per object, kept across a simulated reboot */
@@ -1978,7 +2023,7 @@ static FILE *wav;
 static uint32_t wav_frames;
 static float peak_out;
 static FILE *uwav;                                  /* usbwav: the USB audio input's channels */
-static uint32_t uwav_frames;
+static uint32_t uwav_frames, uwav_ch;
 static FILE *wav_start(const char *path)
 {
     static const uint8_t h[44] = {0};
@@ -2056,7 +2101,15 @@ static void boot(void)
     hcr_boot();                                     /* a crash before this boot into the flash history (main_fm1.c) */
     hds_boot();                                     /* the debug stats' queue, a crash's snapshot (main_fm1.c) */
     palette_set(APP_PALETTE);                       /* as the device does at boot */
+#if FM1B_UAC_CH > 2 && !defined(PLAT_WEB)
+    usb_mode = PLAT_USB_STEREO;                     /* (the device's RAM: STEREO until app_init says, before USB) */
+    usb_names = 0;
+    usb_started = 0;
+#endif
     app_init();
+#if FM1B_UAC_CH > 2 && !defined(PLAT_WEB)
+    usb_started = 1;
+#endif
     lcd_fill(0, 0, 240, 240, 0);
     ble_state = BLE_OFF;                            /* Bluetooth starts at every boot, as on the device */
     ble_conn = ble_link = 0;
@@ -2113,14 +2166,16 @@ static void sim_render(int32_t *blk)            /* one APP_BLOCK-frame block, as
 {
     double t0 = now_ns(), dt;
     uint32_t k;
-#if FM1B_UAC_CH > 2
+#if FM1B_UAC_CH > 2 && !defined(PLAT_WEB)
     memset(usb_ch, 0, sizeof usb_ch);
 #endif
     app_render(blk, APP_BLOCK, uac_full ? 4096u : APP_GAIN(master));
-#if FM1B_UAC_CH > 2
+#if FM1B_UAC_CH > 2 && !defined(PLAT_WEB)
     usb_ch_master(blk);
-    if (uwav) {
-        fwrite(usb_ch, sizeof usb_ch, 1, uwav);
+    if (uwav) {                                 /* (the frame as this mode lays it out, to the recording's channels:
+                                                 * cut, or the rest silence) */
+        for (k = 0; k < APP_BLOCK; k++)
+            fwrite(usb_ch[k], 2, uwav_ch, uwav);
         uwav_frames += APP_BLOCK;
     }
 #else
@@ -2347,6 +2402,12 @@ static int expect(const char *what, const char *val)
         got = (int)usb_play_q12;
     else if (!strcmp(what, "usb_audio_full"))       /* plat_usb_audio_full: 1 full, 0 at MASTER */
         got = uac_full;
+    else if (!strcmp(what, "usb_tracks"))           /* plat_usb_tracks_now: 0 STEREO, 1 MIX, 2 TRACKS */
+        got = (int)plat_usb_tracks_now();
+#if FM1B_UAC_CH > 2 && !defined(PLAT_WEB)
+    else if (!strcmp(what, "usb_reconnects"))       /* the FM-1 off the bus and back for a change of plat_usb_tracks */
+        got = (int)usb_reconnects;
+#endif
     else if (!strcmp(what, "midi_out"))
         got = (int)midi_out_count;
     else if (!strcmp(what, "midi_in_from"))         /* plat_midi_in_from: 1 USB, 2 BLE, 8 BLE-DEV, 0 TRS */
@@ -2882,12 +2943,13 @@ int main(int argc, char **argv)
         else if (!strcmp(cmd, "usbwav")) {
             snprintf(out, sizeof out, "%s/%s", dir, a);
             if (uwav)
-                wav_end(uwav, uwav_frames, FM1B_UAC_CH);
+                wav_end(uwav, uwav_frames, (uint16_t)uwav_ch);
             uwav = wav_start(out);
             uwav_frames = 0;
+            uwav_ch = USB_WAV_CH;
         } else if (!strcmp(cmd, "usbwavstop")) {
             if (uwav)
-                wav_end(uwav, uwav_frames, FM1B_UAC_CH);
+                wav_end(uwav, uwav_frames, (uint16_t)uwav_ch);
             uwav = 0;
         }
         else if (!strcmp(cmd, "peakreset"))
@@ -3175,7 +3237,7 @@ int main(int argc, char **argv)
     }
     wav_close();
     if (uwav)
-        wav_end(uwav, uwav_frames, FM1B_UAC_CH);
+        wav_end(uwav, uwav_frames, (uint16_t)uwav_ch);
     if (hsx_log)
         fclose(hsx_log);
     if (midi_log)

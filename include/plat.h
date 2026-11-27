@@ -496,19 +496,38 @@ void plat_usb_play_gain(uint32_t q12);
  * flows, silent or not), and in *peak its loudest sample since the last call, 0..32768 (16-bit, as sent: before the
  * level above). Main loop, one caller (the peak is cleared as it is read). Without usb_audio_out, 0 and 0 */
 uint32_t plat_usb_play_in(uint32_t *peak);
-/* the app's own channels of the USB audio input (fm1.toml usb_audio_channels = N, 4..10, even: FM1B_UAC_CH): channels 3..N,
- * PLAT_USB_CH of them, beside the master on 1 and 2, as 16-bit samples (32767: the master's full scale, the render's
- * 1 << 22 at 4096). In app_render, the frame off frames into the block being rendered: its channels at p[0] ..
- * p[PLAT_USB_CH - 1], the next frame's PLAT_USB_CH_STRIDE on, for *run frames (where the ring wraps: ask again from
- * there). They start at 0 each block; the app adds into them, on either core (one writer a sample at a time), and the
- * platform sends them with the master's frames once app_render returns. NULL (*run 0) when no computer records (the
- * app then skips the work), and always with 2 channels; the host: a block's buffer, always taken */
+/* the app's own channels of the USB audio input (fm1.toml usb_audio_channels = N, 4..10, even: FM1B_UAC_CH), as 16-bit
+ * samples (32767: the master's full scale, the render's 1 << 22 at 4096). In app_render, the frame off frames into the
+ * block being rendered, the next frame's PLAT_USB_CH_STRIDE (N) on, for *run frames (where the ring wraps: ask again
+ * from there); its channels by plat_usb_tracks_now (below):
+ *   PLAT_USB_MIX     channels 3..N, PLAT_USB_CH of them, at p[0] .. p[PLAT_USB_CH - 1], beside the master on 1 and 2
+ *   PLAT_USB_TRACKS  channels 1..N, PLAT_USB_CH_STRIDE of them, at p[0] .. p[N - 1]: all the app's, no master
+ *   PLAT_USB_STEREO  none: NULL
+ * They start at 0 each block; the app adds into them, on either core (one writer a sample at a time), and the
+ * platform sends them (with the master's frames in MIX) once app_render returns. NULL (*run 0) when no computer records
+ * (the app then skips the work), in STEREO, and always with 2 channels; the host: a block's buffer, taken in MIX and
+ * TRACKS. The mode cannot change between a non-NULL plat_usb_ch and the end of its block's render */
 #ifndef FM1B_UAC_CH
 #define FM1B_UAC_CH 2
 #endif
 #define PLAT_USB_CH (FM1B_UAC_CH - 2)
 #define PLAT_USB_CH_STRIDE FM1B_UAC_CH
 int16_t *plat_usb_ch(uint32_t off, uint32_t *run);
+/* the USB audio input's tracks (fm1.toml usb_audio_channels = N > 2: FM1B_UAC_CH), chosen at run time:
+ *   PLAT_USB_STEREO (0)  the master on 1 and 2 alone, the default: to the computer byte for byte the device a
+ *                        usb_audio_channels = 2 build presents (its descriptors, bcdDevice, packets); plat_usb_ch NULL
+ *   PLAT_USB_MIX (1)     N channels: the master on 1 and 2, the app's own on 3..N (plat_usb_ch's p[0] is channel 3)
+ *   PLAT_USB_TRACKS (2)  N channels, all the app's, no master (plat_usb_ch's p[0] is channel 1)
+ * names: N ASCII strings (31 characters at most), the channels' names a computer may show (the input terminal's channel
+ * names: MIX names 3..N, TRACKS 1..N; names[0] is always channel 1's), kept by pointer (static storage); NULL: none.
+ * In app_init, before USB starts: taken as it is. Later (main loop): a change (the mode, or in MIX and TRACKS the names'
+ * text) drops the FM-1 off the bus and it comes back within about a second as the other device; the same again: nothing.
+ * An unknown mode is STEREO. Without usb_audio_channels > 2 (and on the web): nothing, always PLAT_USB_STEREO */
+#define PLAT_USB_STEREO 0u
+#define PLAT_USB_MIX 1u
+#define PLAT_USB_TRACKS 2u
+void plat_usb_tracks(uint32_t mode, const char *const *names);
+uint32_t plat_usb_tracks_now(void);    /* the mode the computer is shown (or about to be) */
 
 /* the speaker: 0, the FM-1's own output (the speaker and the headphones) faded out, the USB audio input going on; 1,
  * as at power-on */

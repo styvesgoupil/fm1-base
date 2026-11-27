@@ -316,8 +316,13 @@ uint32_t plat_usb_play_in(uint32_t *peak) { *peak = 0; return 0; }
 #endif
 #if FM1B_UAC && FM1B_UAC_CH > 2
 int16_t *plat_usb_ch(uint32_t off, uint32_t *run) { return uac_ch_frame(off, run); }
+/* (until felucca-bsp presents the tracks at run time: the N-channel device, MIX, as built) */
+void plat_usb_tracks(uint32_t mode, const char *const *names) { (void)mode, (void)names; }
+uint32_t plat_usb_tracks_now(void) { return PLAT_USB_MIX; }
 #else
 int16_t *plat_usb_ch(uint32_t off, uint32_t *run) { (void)off; *run = 0; return 0; }
+void plat_usb_tracks(uint32_t mode, const char *const *names) { (void)mode, (void)names; }
+uint32_t plat_usb_tracks_now(void) { return PLAT_USB_STEREO; }
 #endif
 void plat_yield(void)
 {
