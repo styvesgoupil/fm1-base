@@ -82,7 +82,7 @@
 #define MR_MIDI 0x55u                                 /* events mode: the MIDI that came in, 4-byte USB-MIDI packets */
 #define MR_SIG 0x56u                                  /* events mode: the app's state, a 32-bit signature */
 #define MR_STATE 0x57u                                /* events mode: the app's state, a chunk: offset u16, total u16, bytes */
-#define MR_VERSION 5u                                 /* 2: the remote (cmd 0x54); 3: its test session (op 5); 4: the dim
+#define MR_VERSION (MR_EVENTS ? 5u : 4u)              /* 2: the remote (cmd 0x54); 3: its test session (op 5); 4: the dim
                                                        * lights in the input report; 5: the events mode (op 3, 4) */
 #define MR_W 240u
 #define MR_H 240u
@@ -129,6 +129,14 @@ static int mr_test(int on);
  * what happens: the input report with each held key's velocity and pressure after it, the MIDI that comes in (MR_MIDI),
  * and twice a second the state's signature (MR_SIG), so it can ask for the state again when it has drifted. It draws
  * the screen itself, whole, at its own frame rate */
+/* (FRASIL's fork) only for an app that gives its state (APP_MIRROR_STATE), the mode's use: without it, none of the
+ * mode's 370 B of RAM (the MIDI queue, the keys' velocities) nor its code: op 3 and 4 ignored, the hello says version 4
+ * (FRASIL card #336: an app that ends within 250 B of the RAM's end, its viewer pixels only) */
+#ifdef APP_MIRROR_STATE
+#define MR_EVENTS 1
+#else
+#define MR_EVENTS 0
+#endif
 #define MR_SIG_MS 500u
 #define MR_MIDIQ 64u
 #ifdef APP_MIRROR_STATE
@@ -151,7 +159,11 @@ static uint32_t mr_state_sig(void)
 #endif
 static uint32_t mr_midi_q[MR_MIDIQ];
 static volatile uint32_t mr_midi_w, mr_midi_r;
+#if MR_EVENTS
 static volatile uint8_t mr_events;                     /* the events mode on (read by the MIDI tap) */
+#else
+#define mr_events 0                                   /* (never on: what reads it folds away, with mrv and the queue) */
+#endif
 static struct {
     uint32_t sig_t, state_n, state_at;                /* the signature's last time; the state being sent: its length,
                                                        * the next chunk's offset (state_n 0: none) */
@@ -162,6 +174,10 @@ static struct {
 /* lib/touch.c: a press (its velocity) or a release it gave the app (the main loop) */
 static void mirror_touch_tap(uint32_t key, uint32_t vel, int press)
 {
+#if !MR_EVENTS
+    (void)key, (void)vel, (void)press;
+    return;
+#endif
     if (key >= 32u)
         return;
     mrv.kv[key] = (uint8_t)vel;
@@ -170,6 +186,10 @@ static void mirror_touch_tap(uint32_t key, uint32_t vel, int press)
 /* any context (the audio interrupt takes MIDI in): a packet the app is given, for the viewer */
 static void mirror_midi_tap(uint32_t pkt)
 {
+#if !MR_EVENTS
+    (void)pkt;
+    return;
+#endif
     uint32_t w = mr_midi_w;
     if (!mr_events || w - mr_midi_r >= MR_MIDIQ)
         return;
@@ -510,8 +530,10 @@ static void mr_in_letgo(void)
 static void mirror_off(void)
 {
     mirror_on = 0;
+#if MR_EVENTS
     mr_events = 0;
     mrv.state_n = 0;
+#endif
     memset(mr.enc, 0, sizeof mr.enc);
     mr_in_letgo();                                    /* the host's buttons and keys up: the UI sees them let go */
     mr_in.have = 0;
@@ -590,6 +612,7 @@ static void mirror_cmd(uint32_t op)
     }
     if (op == 0) {
         mirror_off();
+#if MR_EVENTS
     } else if (op == 3u && !mr_events) {              /* the events mode: the state first, then what happens */
         if (mirror_on && link != mr.link)
             mirror_off();
@@ -607,8 +630,14 @@ static void mirror_cmd(uint32_t op)
 #endif
     } else if (op == 3u) {
         /* (the keep-alive of the events mode) */
+#else
+    } else if (op == 3u) {
+        /* (no events mode here) */
+#endif
     } else if (!mirror_on || op == 2u || link != mr.link || mr_events) {
+#if MR_EVENTS
         mr_events = 0;
+#endif
         if (mirror_on && link != mr.link)
             mirror_off();                             /* (another host: the first one's hands let go) */
         mirror_on = 1;
