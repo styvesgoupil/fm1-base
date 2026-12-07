@@ -19,7 +19,7 @@ import { fileURLToPath } from "url";
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 // fm1ports.js as tools/make_site.py inlines it (strip_module: no export, no import)
 const PORTS_JS = fs.readFileSync(path.join(root, "web/fm1ports.js"), "utf8").replace(/^export\s+/gm, "").replace(/^import .*?;\n/gm, "");
-const FILL = { NAME: "Template", ID: "FM-1_11", MAGIC: "TSTB", BACKUP_VERSION: "3", EXT: "bak", HOLDS: "everything", EXTRA: "", EXTRAS_JS: "const EXTRAS = [];", TERMINAL: "", PORTS_JS };
+const FILL = { NAME: "Template", ID: "FM-1_11", MAGIC: "TSTB", BACKUP_VERSION: "3", BACKUP_VERSION_MIN: "2", EXT: "bak", HOLDS: "everything", EXTRA: "", EXTRAS_JS: "const EXTRAS = [];", TERMINAL: "", PORTS_JS };
 let html = fs.readFileSync(path.join(root, "web/backup/index.html"), "utf8");
 html = html.replace(/\{\{([A-Z_]+)\}\}/g, (m, k) => (k in FILL ? FILL[k] : m));
 const unfilled = html.match(/\{\{[A-Z_]+\}\}/g);
@@ -128,7 +128,7 @@ class FakeFM1 {                                                // its app's magi
     try { PB.parse(g); } catch (_) { yield [(PB.FAIL_ADDR | 5) >>> 0, 8]; return; }
     yield [PB.ASK_ADDR, 8];
     this.asked++;
-    if (!this.answer) { yield [(PB.FAIL_ADDR | PB.DECLINED) >>> 0, 8]; return; }
+    if (this.answer !== true) { yield [(PB.FAIL_ADDR | (this.answer || PB.DECLINED)) >>> 0, 8]; return; }   // false: HOME; else the FM-1's code
     this.image = g;
     yield [PB.OK_ADDR, 8];
   }
@@ -200,6 +200,11 @@ const err = async (p) => { try { await p; return null; } catch (e) { return e; }
   check(code === PB.DECLINED && same(dev.image, other) && dev.asked === 1, "HOME on the FM-1: not restored, nothing changed");
 }
 {
+  const dev = new FakeFM1(other, { answer: PB.TIMEOUT });
+  const code = await PB.restore((await connect(dev)).link, img);
+  check(code === PB.TIMEOUT && same(dev.image, other) && dev.asked === 1, "no answer in a minute: its own code, nothing changed");
+}
+{
   const bad = img.slice(); bad[bad.length >> 1] ^= 1;
   let e = null; try { PB.parse(bad); } catch (x) { e = x; }
   check(e && /damaged/.test(e.message), "a damaged file: refused (" + (e && e.message) + ")");
@@ -213,16 +218,21 @@ const resealed = (b) => {                                      // its CRCs right
   return b;
 };
 {
-  const old = img.slice();                                     // version 2, its CRCs right
-  old[4] = 2; old[5] = 0;
+  const prev = img.slice();                                    // version 2 (APP_BACKUP_VERSION_MIN), its CRCs right
+  prev[4] = 2; prev[5] = 0;
+  resealed(prev);
+  let e0 = null; try { PB.parse(prev); } catch (x) { e0 = x; }
+  check(!e0, "an older version's backup at APP_BACKUP_VERSION_MIN (version 2): accepted (" + (e0 && e0.message) + ")");
+  const old = img.slice();                                     // version 1, older than the oldest it restores
+  old[4] = 1; old[5] = 0;
   resealed(old);
   let e = null; try { PB.parse(old); } catch (x) { e = x; }
-  check(e && /older Template/.test(e.message), "an older version's backup (version 2): refused, said so");
+  check(e && /older Template/.test(e.message), "a backup older than APP_BACKUP_VERSION_MIN (version 1): refused, said so");
   const dev = new FakeFM1(other);
   await err(PB.restore((await connect(dev)).link, old));
   check(dev.req === null && same(dev.image, other), "... nothing sent");
-  check(PB.VERSION === 3 && (img[4] | img[5] << 8) === 3 && PB.MAGIC.join() === [...Buffer.from("TSTB")].join(),
-        "the page's magic and version: the app's (TSTB, 3)");
+  check(PB.VERSION === 3 && PB.VERSION_MIN === 2 && (img[4] | img[5] << 8) === 3 && PB.MAGIC.join() === [...Buffer.from("TSTB")].join(),
+        "the page's magic and versions: the app's (TSTB, 3, oldest 2)");
 }
 {
   const ply = img.slice();                                     // another firmware's (its magic), its CRCs right
@@ -278,6 +288,20 @@ const resealed = (b) => {                                      // its CRCs right
   check(one && one.name === "Arturia KeyStep", "Try: asked alone, it answers");
   const got = await PB.find(acc, () => dev, ["Arturia KeyStep"]);
   check(got && got.name === "Arturia KeyStep" && PB.others(acc, ["Arturia KeyStep"]).join() === "Launchkey Mini", "picked: found from then on, no longer listed");
+}
+{
+  // a Bluetooth MIDI port (an FM-1 paired beside its USB cable) is never asked, allowed, tried or listed
+  const dev = new FakeFM1(img);
+  const port = (name) => ({ name, state: "connected", open: async () => {} });
+  const acc = { inputs: new Map([["i", port("Optimist 112D Bluetooth")], ["j", port("FM-1")]]),
+                outputs: new Map([["o", port("Optimist 112D Bluetooth")], ["p", port("FM-1")]]) };
+  const asked = [];
+  const got = await PB.find(acc, (i) => { asked.push(i.name); return dev; }, ["Optimist 112D Bluetooth"]);
+  check(got && got.name === "FM-1" && !asked.includes("Optimist 112D Bluetooth"), "Bluetooth port: skipped, the USB port is found");
+  check(!PB.others(acc, []).length, "Bluetooth port: not listed for Try");
+  const only = { inputs: new Map([["i", port("Optimist 112D Bluetooth")]]), outputs: new Map([["o", port("Optimist 112D Bluetooth")]]) };
+  const e = await err(PB.find(only, (i) => { asked.push(i.name); return dev; }, ["Optimist 112D Bluetooth"], "Optimist 112D Bluetooth"));
+  check(e && e.code === "notfound" && !asked.includes("Optimist 112D Bluetooth"), "Bluetooth port: not even Try asks it");
 }
 {
   // an FM-1 under another device's name that answers the screen reader's HELLO (every fm1-base firmware): found without

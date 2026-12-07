@@ -5,7 +5,7 @@
  * included by plat_fm1.c (after its common part), before main_fm1.c. Not yet confirmed on a unit (it follows Melodee's
  * own SMK-37 port, which runs on an Elite).
  *
- * MASTER: the FM-1's pot is K5, an encoder, here: a virtual master, 0..4096 in steps of SMK_MASTER_STEP a detent,
+ * MASTER: normally K5 is a virtual master, 0..4096 in steps of SMK_MASTER_STEP a detent,
  * kept in the panel calibration object (OBJ_PANEL, saved SMK_MASTER_SAVE_MS after the last turn), so it survives
  * power-off; plat_master_set lets an app put its own saved level there at start. An app that owns MASTER
  * (APP_SMK_MASTER_APP) sets it alone, never saved, and K5 is a role's; the encoder no role has (K8 in PAN7's layout)
@@ -17,10 +17,8 @@
  * The TRS jack: MIDI OUT (midi_trs_out.c).
  * The store's owner (boards/smk37/fm1_flash.h FL_OWNER): checked at every boot, before the store is read. */
 
-#define SMK_MASTER_STEP 96                         /* a detent of K5 */
-#define SMK_MASTER_SAVE_MS 2000u
 #define SMK_MASTER_ENC 4u                          /* K5 (0-based) */
-#ifdef APP_SMK_MASTER_APP
+#if defined(APP_SMK_MASTER_APP) || defined(APP_SMK_8ENC)
 #define SMK_MASTER_KNOB 0                          /* MASTER the app's (plat_master_set: a fader, the free encoder):
                                                     * K5 an encoder like the others, the level never written */
 #else
@@ -85,18 +83,7 @@ int32_t plat_battery_raw(void) { return batt_raw; }   /* (mux C's divider, avera
 #endif
 int plat_headphones(void) { return -1; }
 
-/* MASTER: K5's detents on a virtual level, kept in the panel object */
-static int32_t smk_master = 2896;                  /* half gain, until the panel object or the app says */
-static uint32_t smk_master_t;                      /* the last turn (fm1_ms), 0: nothing to save */
-static int32_t smk_level = 2896 * 16;              /* the level heard, x16: eased toward MASTER's each pass, as the FM-1's
-                                                    * pot is (main_fm1.c knob), so a detent or a fader's step never lands in
-                                                    * the render at once (it crackled: Styves, 2026-11-09) */
-void plat_master_set(uint32_t q12)
-{
-    smk_master = (int32_t)(q12 > 4096u ? 4096u : q12);   /* (heard by the next passes: smk_main_poll eases it in) */
-    if (SMK_MASTER_KNOB)
-        smk_master_t = fm1_ms | 1u;                /* kept like a turn of K5 (the save skips a level already there) */
-}
+#include "smk37_master.h"   /* the virtual MASTER: K5's detents, kept in the panel object (plat_master_set) */
 int32_t plat_enc_free(void)                        /* the encoder no role has (PAN7's K8, as the calibration left the
                                                     * roles; K5 MASTER's when it is base's), + clockwise as the board
                                                     * wires them all; 0 when every one has a role */
@@ -109,38 +96,11 @@ int32_t plat_enc_free(void)                        /* the encoder no role has (P
             return fm1_enc_take(e);
     return 0;
 }
-static void smk_master_load(void)                  /* after panel_init: the level saved with the calibration */
+static void smk_main_poll(void)                    /* the main loop: K5 (unless the app owns MASTER), the wheels, the
+                                                    * pedal, the battery's average, the saved master */
 {
-    if (panel.master <= 4096u)
-        smk_master = (int32_t)panel.master;
-    master_pos = (uint32_t)smk_master;
-    smk_level = smk_master * 16;                   /* (at the start: the level saved, no fade in) */
-}
-static void smk_main_poll(void)                    /* the main loop: K5, the wheels, the pedal, the battery's average, the saved master */
-{
-    int32_t s = SMK_MASTER_KNOB ? fm1_enc_take(SMK_MASTER_ENC) : 0;   /* (a fader the MASTER: K5 is a role's) */
     smk_analog_poll();
-    if (s) {
-        smk_master = clamp(smk_master + s * SMK_MASTER_STEP, 0, 4096);
-        smk_master_t = fm1_ms | 1u;
-    }
-    {
-        int32_t want = (int32_t)mirror_in_master(remote.master >= 0 ? (uint32_t)remote.master : (uint32_t)smk_master) * 16;
-        smk_level += (want - smk_level) / 8;       /* (the FM-1 pot's easing) */
-        if (want - smk_level < 8 && smk_level - want < 8)
-            smk_level = want;
-        master_pos = (uint32_t)(smk_level / 16);
-    }
-    if (SMK_MASTER_KNOB && smk_master_t && (int32_t)(fm1_ms - smk_master_t) >= (int32_t)SMK_MASTER_SAVE_MS) {   /* (signed: the mark is fm1_ms | 1,
-                                                    * a millisecond ahead half the time; unsigned, that wrapped to a huge
-                                                    * age and the level was written to the flash at each step of K5 or
-                                                    * a fader, the audio held up meanwhile: late halves, crackles, cuts) */
-        smk_master_t = 0;
-        if (panel.master != (uint32_t)smk_master) {
-            panel.master = (uint32_t)smk_master;
-            plat_store_save(OBJ_PANEL, &panel, sizeof panel);
-        }
-    }
+    smk_master_poll(SMK_MASTER_KNOB ? fm1_enc_take(SMK_MASTER_ENC) : 0);   /* (MASTER the app's: K5 a role's) */
     if (fm1_in.battery)
         batt_raw = batt_raw ? batt_raw + ((int32_t)fm1_in.battery - batt_raw) / 16 : (int32_t)fm1_in.battery;
 }

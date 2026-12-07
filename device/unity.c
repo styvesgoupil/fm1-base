@@ -19,19 +19,40 @@
  *                           FM-1 2026-10-16: no lost frame); FM1B_UAC_48K 0 (48 kHz too: needs the resampler's filter)
  *   FM1B_UAC_DEEP 0         1: the USB audio input keeps a half more in hand, for renders that take most of
  *                           their time (its 4 KB ring in the app's pool; 5.8 ms more latency)
- *   FM1B_UAC_RING_POOL 0   1: the USB audio input's 2 KB ring in the pool, its RAM left to the app
+ *   FM1B_UAC_RING_POOL 0    1: the USB audio input's 2 KB ring in the pool, its RAM left to the app
+ *   FM1B_UAC_MEM 0          1: the USB audio rings (in and out) a block the app lends only while the computer streams
+ *                           (fm1.toml usb_audio_mem = "app": plat.h plat_usb_audio_mem), not static RAM
  *   FM1B_UAC_OUT 1          USB audio output: the computer plays through the FM-1, mixed after the app and after the
  *                           USB recording's tap, at MASTER and plat_usb_play_gain (device/uac_mix.h)
+ *   FM1B_UAC_CH 2           the USB audio input's channels (fm1.toml usb_audio_in_channels, 2, 4 or 8): 2 the master; any
+ *                           other count the app's own (APP_USB_CAPTURE: app_usb_capture), 2 may be too
+ *   FM1B_UAC_24 0           1: the USB audio input in 24-bit too (follows fm1.toml usb_audio_in_channels: up to 4 channels; its alt setting 2)
+ *   FM1B_UAC_HOST_CLOCK 0   1: the USB audio input on the computer's clock (fm1.toml usb_audio_in_host_clock):
+ *                           resampled to the host's 44.1 kHz, a synchronous endpoint; 0 the FM-1's own (asynchronous)
+ *   FM1B_UAC_OUT_FEEDBACK 0 1: the USB audio output asynchronous (fm1.toml usb_audio_out_feedback): the computer sends
+ *                           at the FM-1's own rate (explicit feedback on EP3 IN), played as sent, nothing resampled;
+ *                           0 adaptive (resampled to the FM-1's clock). Not with FM1B_CDC (EP3)
+ *   FM1B_UAC_OUT_24 0       1: the USB audio output in 24-bit too (fm1.toml usb_audio_out_24bit: its alt setting 2;
+ *                           alt 1 stays 16-bit): the computer's 24 bits played whole
+ *   FM1B_UAC_SPLIT 0        1: the USB audio input and output as two audio functions of their own, named (fm1.toml
+ *                           usb_audio_split, usb_audio_in_name, usb_audio_out_name, usb_audio_in_channel_names): two
+ *                           devices on a computer, each on its own clock, MIDI apart. Not with FM1B_CDC
  *   FM1B_TRS 1              MIDI in on the TRS jack
  *   APP_TOUCH               velocity and pressure from the keys (lib/touch.h)
  *   FM1B_BLE 0              Bluetooth MIDI (fm1.toml ble = true; tools/build.py --no-ble leaves it out)
  *   FM1B_MIRROR 0           the screen and panel mirrored over USB (fm1.toml mirror = true: mirror.c)
  *   FM1B_MSC 0              disk mode: the FM-1 as a USB drive of the app's blocks (fm1.toml msc = true: msc.c)
+ *   FM1B_USB_NET 0          a USB network adapter (fm1.toml usb_net = true: felucca-bsp's FELUCCA_NCM; needs
+ *                           wifi_stack = "own"): Link over the cable, and in MODE JANK the computer on the group's air
+ *                           (wifi_own.c un_*, wifi/wifi_usbnet.h; plat_usb_net_*)
+ *   FM1B_SD 0               a microSD card on the LCD's SPI1 and its FAT files (fm1.toml sd = true: sd.c, lib/sd_fs.c,
+ *                           lib/fatfs; felucca-bsp's fm1_sd_hw.h)
  *   FM1B_BACKUP 0           backup and restore of the app's objects over USB (fm1.toml backup = true: backup.c)
  *   FM1B_RES 0              the resource region (fm1.toml resources = FILE: res.c; with backup)
  *   FM1B_CPU2 0             the second core (fm1.toml cpu2 = true: cpu2.c, felucca-bsp's fm1_cpu1.h)
  *   FM1B_CACHE_RAM 0        data-cache ways as RAM, 2, 4 or 7 (fm1.toml cache_ram_ways: plat_cache_ram, felucca-bsp's
- *                           fm1_cache_ram.h; set and tested in fm1_cstart, main_fm1.c) */
+ *                           fm1_cache_ram.h; set and tested in fm1_cstart, main_fm1.c)
+ *   FM1B_COMPANION 0        the companion services over USB (fm1.toml companion = true: companion.c) */
 #include <stdint.h>
 #include "plat.h"
 #include "app.h"                  /* first: the scan's hooks below may call the app */
@@ -91,9 +112,20 @@
 #include "fm1_jack.h"               /* the headphone jack's switch (PB5): plat_headphones */
 #endif
 #include "fm1_lcd_hw.h"
-#if FM1B_WIFI || FM1B_BLE
+#if FM1B_SD
+#include "fm1_sd_hw.h"            /* the SD card on the LCD's SPI1 (felucca-bsp: the board's pins; sd.c) */
+#endif
+#if FM1B_WIFI || FM1B_BLE || defined(FELUCCA_USB_SERIAL_FN)
 #define FL_UID 1                          /* the flash's unique ID: the WiFi MAC, the Bluetooth name (plat_chip_uid) */
 #endif
+#ifndef FM1B_ERASE_SLICED
+#define FM1B_ERASE_SLICED 0       /* 1: a store or data-area erase in windows of about 1 ms, the sound on between them
+                                   * (app.h or the environment; felucca-bsp FL_ERASE_SLICED, plat_flash_held); 0: one
+                                   * window, the sound silenced first */
+#endif
+#define FL_ERASE_SLICED FM1B_ERASE_SLICED
+static uint32_t flash_held;               /* erases that held the sound for the whole erase (plat_flash_held) */
+#define FL_ERASE_HELD() (flash_held++)
 #include "fm1_flash.h"
 #include "fm1_xip.h"
 #if PLAT_SMK37
@@ -104,11 +136,11 @@
 #define OTA_BOARD_USR_LO FL_PROT2_LO
 #define OTA_BOARD_USR_LEN (FL_PROT2_HI - FL_PROT2_LO)
 #if PLAT_SMK37_MODEL == 1            /* the update record names the model, as the stock app's does */
-#define OTA_PARM_ID "ota-SMK-37 Pro_016"
+#define OTA_REC_NAME "ota-SMK-37 Pro_016"
 #elif PLAT_SMK37_MODEL == 2
-#define OTA_PARM_ID "ota-SMK-37 Elite_016"
+#define OTA_REC_NAME "ota-SMK-37 Elite_016"
 #else
-#define OTA_PARM_ID "ota-MKE-P37_016"
+#define OTA_REC_NAME "ota-MKE-P37_016"
 #endif
 #endif
 #include "fm1_perf.h"
@@ -150,12 +182,40 @@ static volatile uint32_t fm1_ms;  /* milliseconds since boot (TIMER4-based, TIME
 #define FELUCCA_UAC_OUT FM1B_UAC_OUT
 #ifndef FM1B_UAC_CH
 #define FM1B_UAC_CH 2             /* the USB audio input's channels, N: shown as the master alone (STEREO, the default),
-                                   * or N with the app's (plat_usb_tracks, plat_usb_ch) */
+                                   * or N with the app's (plat_usb_tracks, plat_usb_ch); with APP_USB_CAPTURE all the
+                                   * app's */
 #endif
 #define FELUCCA_UAC_CH FM1B_UAC_CH
+#ifndef FM1B_UAC_24
+#define FM1B_UAC_24 0             /* 1: 24-bit too (the input's alt setting 2; alt 1 stays 16-bit) */
+#endif
+#define FELUCCA_UAC_24 FM1B_UAC_24
+#ifndef FM1B_UAC_HOST_CLOCK
+#define FM1B_UAC_HOST_CLOCK 0     /* 1: the input on the computer's clock (felucca-bsp resamples it to 44.1 kHz) */
+#endif
+#define FELUCCA_UAC_HOST_CLOCK FM1B_UAC_HOST_CLOCK
+#ifndef FM1B_UAC_OUT_FEEDBACK
+#define FM1B_UAC_OUT_FEEDBACK 0   /* 1: the output asynchronous, its rate the FM-1's (felucca-bsp's explicit feedback) */
+#endif
+#define FELUCCA_UAC_OUT_FEEDBACK FM1B_UAC_OUT_FEEDBACK
+#ifndef FM1B_UAC_OUT_24
+#define FM1B_UAC_OUT_24 0         /* 1: the output in 24-bit too (its alt setting 2; alt 1 stays 16-bit) */
+#endif
+#define FELUCCA_UAC_OUT_24 FM1B_UAC_OUT_24
+#ifndef FM1B_UAC_SPLIT
+#define FM1B_UAC_SPLIT 0          /* 1: the input and the output as two audio functions (felucca-bsp's names, IADs) */
+#endif
+#define FELUCCA_UAC_SPLIT FM1B_UAC_SPLIT
+#ifndef FM1B_UAC_CAPTURE
+#define FM1B_UAC_CAPTURE 0        /* 1: the app fills every channel (usb_audio_in_channels, APP_USB_CAPTURE) */
+#endif
+#define FELUCCA_UAC_CAPTURE FM1B_UAC_CAPTURE
 #if FM1B_UAC_CH > 2
 #define FELUCCA_UAC_STALL_POLLS_MC 200u  /* N channels shown: the stream serviced every 10 kHz tick (main_fm1.c), 20 ms of
                                           * polls (STEREO: at 2 kHz, felucca-bsp's 40, as a 2-channel build) */
+#endif
+#if FM1B_UAC && FM1B_UAC_CAPTURE && !defined APP_USB_CAPTURE
+#error "usb_audio_in_channels: the app gives them (app.h APP_USB_CAPTURE, app_usb_capture)"
 #endif
 #ifndef FM1B_UAC_DEEP
 #define FM1B_UAC_DEEP 0           /* 1: the USB audio input holds a half more (renders past ~40 % of their time
@@ -182,6 +242,10 @@ static volatile uint32_t fm1_ms;  /* milliseconds since boot (TIMER4-based, TIME
 #if FM1B_UAC_DEEP || FM1B_UAC_RING_POOL
 #define FELUCCA_UAC_RING_ATTR PLAT_POOL
 #endif
+#ifndef FM1B_UAC_MEM
+#define FM1B_UAC_MEM 0            /* 1: the USB audio rings lent by the app while the computer streams (plat_usb_audio_mem) */
+#endif
+#define FELUCCA_UAC_MEM FM1B_UAC_MEM
 #ifndef FELUCCA_ID
 #define FELUCCA_ID "FM-1_000"     /* package identity (tools/build.py passes the firmware's) */
 #endif
@@ -197,20 +261,40 @@ static volatile uint32_t fm1_ms;  /* milliseconds since boot (TIMER4-based, TIME
 #ifndef FM1B_CPU2
 #define FM1B_CPU2 0
 #endif
+#ifndef FM1B_COMPANION
+#define FM1B_COMPANION 0
+#endif
 #define FELUCCA_MIRROR FM1B_MIRROR /* usb.c's ring for mirror.c's frames */
 #ifndef FM1B_USB_HOST
 #define FM1B_USB_HOST 0
 #endif
 #define FELUCCA_USB_HOST FM1B_USB_HOST /* the USB MIDI host (plat_usb_host) */
+#if defined APP_USB_HOST_NAME && FM1B_USB_HOST
+#define FELUCCA_USB_HOST_NAME 1      /* the device's product string (plat_usb_host_name) */
+#endif
 #ifndef FM1B_MSC
 #define FM1B_MSC 0
 #endif
 #define FELUCCA_MSC FM1B_MSC      /* disk mode: usb.c's mass-storage descriptors and EP3 (msc.c) */
+#ifndef FM1B_USB_NET
+#define FM1B_USB_NET 0
+#endif
+#define FELUCCA_NCM FM1B_USB_NET  /* the network adapter: usb.c's CDC-NCM function (wifi_own.c moves its frames) */
+#ifndef FM1B_SD
+#define FM1B_SD 0
+#endif
+#ifndef FM1B_SD_AHEAD
+#define FM1B_SD_AHEAD 0           /* with FM1B_SD: an app's read read ahead in SPI1's interrupt, this many blocks
+                                   * (fm1.toml sd_read_ahead; sd_ahead.h) */
+#endif
 #ifndef FM1B_MIDI_STAMP
 #define FM1B_MIDI_STAMP 0         /* 1: MIDI in stamped where it lands, USB and the jack (fm1.toml midi_stamp = true;
                                    * plat_midi_in_t24); 0: when the app read it */
 #endif
 #define FELUCCA_MIDI_STAMP FM1B_MIDI_STAMP
+#ifdef APP_TICK_FAST              /* the app's 10 kHz tick sends its clock by plat_midi_rt: felucca-bsp's usb_midi_rt (off without it) */
+#define FELUCCA_MIDI_RT 1
+#endif
 #ifndef FM1B_CRASHLOG
 #define FM1B_CRASHLOG 0           /* 1: the crash history in flash, 0xE2000..0xE3FFF, and the stacks' room at a crash
                                    * (fm1.toml crash_history = true: crashlog.c, stacks.c) */
@@ -222,9 +306,6 @@ static volatile uint32_t fm1_ms;  /* milliseconds since boot (TIMER4-based, TIME
 #ifndef FM1B_HEADPHONES
 #define FM1B_HEADPHONES 0         /* 1: the headphone jack read every main-loop pass (fm1.toml headphones = true;
                                    * plat_headphones); 0: not read, plat_headphones -1 */
-#endif
-#if defined APP_USB_HOST_NAME && FM1B_USB_HOST
-#define FELUCCA_USB_HOST_NAME 1      /* the device's product string (plat_usb_host_name) */
 #endif
 #define SXQ 128u                  /* the SysEx send ring, in packets: a whole screen-reader SAY (ANN_MAX + 9 bytes) */
 #ifdef APP_SYSEX_BYTE
@@ -242,10 +323,13 @@ static volatile uint32_t fm1_ms;  /* milliseconds since boot (TIMER4-based, TIME
 #endif
 
 static uint8_t flash_ok;          /* a known part's JEDEC id at boot (FM1B_FLASH_JEDEC_OK: the Puya or the UC25HQ80) */
-#if FM1B_WIFI || FM1B_BLE
+#if FM1B_WIFI || FM1B_BLE || defined(FELUCCA_USB_SERIAL_FN)
 static uint8_t flash_uid[16];     /* the flash's factory unique ID (plat_chip_uid), read at boot */
 #endif
 static void audio_silence(void);
+#if FM1B_ERASE_SLICED
+static int data_erase(uint32_t off);   /* (main_fm1.c) */
+#endif
 static int st_read(uint32_t off, void *dst, uint32_t n)   /* 256-byte IRQ-off windows: audio keeps up */
 {
     uint8_t *d = dst;
@@ -263,11 +347,17 @@ static int st_read(uint32_t off, void *dst, uint32_t n)   /* 256-byte IRQ-off wi
 }
 static int st_erase(uint32_t off)
 {
+#if !FM1B_ERASE_SLICED
     uint32_t took;
+#endif
     if (!FL_STORE_OK(off, 0x1000u))
         return -8;
+#if FM1B_ERASE_SLICED
+    return data_erase(off);
+#else
     audio_silence();
     return fl_erase4k(off, &took);
+#endif
 }
 static int st_prog(uint32_t off, const void *src, uint32_t n)
 {
@@ -346,7 +436,12 @@ static int ann_wire_send(const uint8_t *p, uint32_t n)   /* never waits: no room
 #else
 #include "radio_none.c"           /* the build with no radio: nothing of JieLi's linked */
 #endif
-#if FM1B_WIFI
+#if FM1B_USB_NET && !FM1B_WIFI_OWN
+#error "FM1B_USB_NET (fm1.toml usb_net) needs the own Wi-Fi stack (wifi_stack = \"own\"): its IP layer and Link"
+#endif
+#if FM1B_WIFI_OWN
+#include "wifi_own.c"             /* WiFi on the own stack (wifi/, felucca-bsp's chip/fm1_wifi.h; link/ with FM1B_LINK) */
+#elif FM1B_WIFI
 #include "wifi.c"                 /* WiFi (ble/wifi/, the SDK's lwIP) */
 #endif
 #if FM1B_MIRROR
@@ -361,6 +456,7 @@ static void mr_put(const uint8_t *p, uint32_t n)
     mr_w = w + n;
 }
 static int mr_link(void) { return usb.config ? (int)(midi_links & 0x7FFFFFFFu) : -1; }
+static void mr_pump(void) { usb_mirror_pump(); }
 static int mr_busy(void) { return !usb.config || usb.suspended || backup_streaming(); }
 static int mr_ctl_send(const uint8_t *p, uint32_t n)
 {
@@ -400,6 +496,10 @@ static void mirror_mid(uint32_t buttons, uint32_t keys) { (void)buttons, (void)k
 #endif
 #if FM1B_MSC
 #include "msc.c"                  /* disk mode: the FM-1 as a USB drive (plat_disk_*) */
+#endif
+#if FM1B_SD
+#include "sd.c"                   /* the card: plat_sd_read / _write (on SPI1 between the LCD's transfers) */
+#include "sd_fs.c"                /* its files: FatFs, plat_sd_start */
 #endif
 #if FM1B_BACKUP
 #include "backup.c"               /* backup and restore of the app's objects over USB (tools/fm1_backup.py) */
@@ -477,7 +577,7 @@ static int rs_ask(void)
 }
 #define rs_ask rs_ask_wait
 #endif
-static int rs_ask(void)                             /* yes, no; playing or 60 s: no. The hand's buttons only */
+static int rs_ask(void)                             /* yes 1; no, playing, 60 s: their own (RS_ASK_*). The hand's buttons only */
 {
     uint32_t t0 = fm1_ms, was = plat_buttons() & ~mirror_in_buttons() & ~remote.btn;
 #ifdef APP_BACKUP_ASK
@@ -501,10 +601,12 @@ static int rs_ask(void)                             /* yes, no; playing or 60 s:
 #endif
         if (down >> APP_BACKUP_YES & 1u)
             return 1;
-        if ((down >> APP_BACKUP_NO & 1u) || rs_playing())
-            return 0;
+        if (down >> APP_BACKUP_NO & 1u)
+            return RS_ASK_HOME;
+        if (rs_playing())
+            return RS_ASK_PLAYING;
     }
-    return 0;
+    return RS_ASK_TIMEOUT;
 }
 #ifdef rs_ask
 #undef rs_ask
@@ -526,6 +628,38 @@ static int bu_room(void)                            /* the SysEx ring empty: a f
 static int bu_send(const uint8_t *p, uint32_t n) { return ota_wire_send(p, n); }
 static void bu_flush(void) { app_backup_flush(); }
 static void bu_hold(int on) { app_backup_hold(on); }
+#endif
+#if FM1B_COMPANION
+#include "companion.c"            /* the companion services over USB (docs/COMPANION.md: web/companion, tools/fm1_companion.py) */
+static int cp_send(const uint8_t *p, uint32_t n) { return usb.config ? ota_wire_send(p, n) : -1; }
+static int cp_room(uint32_t n)                      /* the SysEx ring takes it now: nobody else holds it, no backup */
+{
+    return usb.config && !usb.suspended && !sx_busy && !backup_streaming() && SXQ - (so_w - so_r) >= (n + 2u) / 3u;
+}
+static uint32_t cp_link(void) { return usb.config ? usb.resets + 1u : 0u; }
+static int cp_held(void) { return backup_streaming(); }   /* (the app's saving held: no file written meanwhile) */
+#ifdef APP_FILE_OBJS
+#if ST_BOUNCED
+static int cp_obj_read(uint32_t obj, uint32_t off, uint8_t *dst, uint32_t n)   /* (storage.c st_load_at: the current
+                                                                                * copy, checked, page by page) */
+{
+    if (!flash_ok || obj >= OBJ_NOBJ)
+        return -1;
+    return st_load_at(obj, off, dst, n);
+}
+#else
+static int cp_obj_read(uint32_t obj, uint32_t off, uint8_t *dst, uint32_t n)   /* (from storage.c's buffer: st_current
+                                                                                * leaves the current copy there, checked;
+                                                                                * st_load_at, as here) */
+{
+    st_hdr_t h;
+    if (!flash_ok || obj >= OBJ_NOBJ || st_current(obj, &h) < 0 || off > h.len || n > h.len - off)
+        return -1;
+    memcpy(dst, st_buf + off, n);
+    return 0;
+}
+#endif
+#endif
 #endif
 #ifdef APP_TOUCH
 #include "touch.c"

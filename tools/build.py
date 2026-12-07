@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MPL-2.0
 # Copyright (C) 2026 Charles Vestal
 # Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments
+# Copyright (C) 2026 Henri David
 """Build an fm1-base firmware: the app, the update loader (felucca-bsp's) and an installable .fwsc package.
 
   tools/build.py APP_DIR [--release X.Y[.Z][-suffix]] [--no-ble]
@@ -19,6 +20,17 @@ APP_DIR holds the app (app.h, app.c, its sources) and its fm1.toml:
   id_prefix = "FM-1_0"       package identity: dev builds are the prefix + "00", releases the prefix + XXYYZZ
   usb_manufacturer = "..."   the USB names (felucca-bsp FELUCCA_USB_MANUFACTURER / FELUCCA_USB_PRODUCT)
   usb_product = "..."
+  usb_serial = true          a USB serial number from the FM-1's chip ID (felucca-bsp FELUCCA_USB_SERIAL_FN): a computer then tells
+                             FM-1s apart whichever port they are in (without one, macOS's MIDI setup names a device by its port).
+                             With any USB audio option (usb_audio_*, usb_midi_last, usb_iad) off its default, a digest of the
+                             configuration and id_prefix is mixed into it (FM1B_USB_SERIAL_MIX; usb_serial_mix below), so Windows
+                             sees a new device when the descriptors change; with all at their defaults, the chip's alone as before
+                             That is only with usb_serial = true: a firmware that turns on a USB audio option without it still
+                             shows Windows the same device (build.py prints a note for it, usb_serial_note, and changes nothing)
+  usb_name_fn = "fn"         the name of the app's function `const char *fn(void)` the USB product name is asked of each time a
+                             host reads it (FELUCCA_USB_NAME_FN; usb_product is the fallback, the audio devices' names follow it
+                             unless usb_audio_in_name / usb_audio_out_name are set): a name with something of this FM-1 in it
+                             (plat.h plat_dev_id, plat_dev_name: "FM1-XXXX"); the manufacturer stays usb_manufacturer's
   board = "fm1"              the board: "fm1" (the default) or "smk37", the M-VAVE SMK-37 (felucca-bsp boards/smk37/,
                              PLAT_SMK37 in plat.h); with model = "pro" | "elite" | "mke" (Pro, Elite, MKE-P37: the
                              same firmware under each model's package identity, "SMK-37 Pro_", "SMK-37 Elite_",
@@ -74,10 +86,15 @@ APP_DIR holds the app (app.h, app.c, its sources) and its fm1.toml:
   bt_audio_mem = "app"       with bt_audio: its audio packets' queue and the receptions' ring (17.7 KB) lent by the app
                              while an AUDIO mode is on, not static RAM (FM1B_BTA_MEM; plat.h plat_bta_mem): an app
                              whose arena gets them back while Bluetooth audio is off. Default "static"
+  bt_audio_jobs = true       with bt_audio and cpu2: the app runs the stream's SBC frames as render jobs (plat.h plat_bta_job*,
+                             FM1B_BTA_JOBS): 1,280 B more pool for the two kept frames. Off by default: the feed
+                             encodes them, and the calls do nothing. Not with cpu2_fallback
   bt_audio_sim = true        with bt_audio: the host simulator and the browser emulator built with FM1B_BT_AUDIO, on
                              fm1-base's stand-in for plat_bta_* (the script's "bta add NAME"); off by default, so an
                              app keeps its own stand-in there (without FM1B_BT_AUDIO)
   usb_audio_in = true        the FM-1 recordable over USB (FM1B_UAC; the default: true)
+  usb_audio_mem = "app"      the USB audio rings (in and out, 16 KB) lent by the app only while the computer streams, not
+                             static RAM (FM1B_UAC_MEM; plat.h plat_usb_audio_mem); "static" (the default)
   usb_audio_out = true       a computer plays through the FM-1 over USB (FM1B_UAC_OUT; the default: true)
   usb_audio_channels = 10    the USB audio input's channels, 4, 6, 8 or 10 (the default 2: the master alone), shown as the app
                              picks at run time (plat_usb_tracks in plat.h; felucca-bsp FELUCCA_UAC_CH, usb_uac_switch): STEREO
@@ -91,13 +108,32 @@ APP_DIR holds the app (app.h, app.c, its sources) and its fm1.toml:
                              device beside its MIDI; bcdDevice +0.08 (a changed device to the computer). Not enough
                              for macOS 13-15 (fm1-loom#7, Felucca #67): usb_midi_last is; with it this changes nothing
   usb_midi_last = false      the USB MIDI interface after the audio streaming ones (felucca-bsp FELUCCA_UAC_MIDI_LAST;
-                             the default: true, with usb_audio_in): audio control, audio in, audio out, MIDI, and the
+                             the default: true with usb_audio_in, false with usb_audio_split, which has its own interface order): audio control, audio in, audio out, MIDI, and the
                              audio control collection in that order. macOS 13-15 show no USB audio device while MIDI is
                              interface 1, between audio control and audio streaming (bisected by darosh on macOS 15.8.1);
-                             bcdDevice +0.80. false: the order of fm1-base before 2026-10-31 (MIDI interface 1).
+                             bcdDevice +0.80 (felucca-bsp's FELUCCA_UAC_MIDI_LAST=1; 2: +1.00). false: the order of fm1-base before 2026-10-31 (MIDI interface 1).
                              2: MIDI left out of the collection too (a test build: no USB MIDI on Linux)
   usb_iad = true             without the USB console, an interface association descriptor over the audio function, the
-                             device then misc / IAD (felucca-bsp FELUCCA_UAC_IAD; the default: false); bcdDevice +2.00
+                             device then misc / IAD (felucca-bsp FELUCCA_UAC_IAD; the default: false; not with usb_audio_split); bcdDevice +2.00
+  usb_audio_in_channels = 4  the USB audio input's channels, 2, 4 or 8, the app filling every one (FM1B_UAC_CH, FM1B_UAC_CAPTURE:
+                             app.h APP_USB_CAPTURE, plat.h); 24-bit up to 4, 16-bit at 8 (6 is not offered: the bsp refuses capture with 6). bcdDevice
+                             +10.00 (2 channels), +20.00 (4) or +30.00 (8), +80.00 with 24-bit. Not with usb_audio_channels
+  usb_audio_in_host_clock = true   the USB audio input on the computer's clock (FM1B_UAC_HOST_CLOCK: felucca-bsp's
+                             FELUCCA_UAC_HOST_CLOCK): resampled to exactly 44.1 kHz, the plain packet pattern, a
+                             synchronous endpoint, for a computer that monitors the input to its output (one clock)
+  usb_audio_out_feedback = true   the USB audio output asynchronous (FM1B_UAC_OUT_FEEDBACK: felucca-bsp's
+                             FELUCCA_UAC_OUT_FEEDBACK): the computer sends at the FM-1's own rate, which an explicit
+                             feedback endpoint (EP3 IN) tells it, and the FM-1 plays the samples as sent, none
+                             resampled (adaptive otherwise: resampled to the FM-1's clock); not with FM1B_CDC (EP3)
+  usb_audio_out_24bit = true the USB audio output in 24-bit too (FM1B_UAC_OUT_24: a second alt setting, 16-bit stays):
+                             the computer's 24 bits reach the app's render whole
+  usb_audio_split = true     the USB audio input and output as two audio functions of their own (FM1B_UAC_SPLIT:
+                             felucca-bsp's FELUCCA_UAC_SPLIT): a computer lists two devices, each on its own clock, and
+                             MIDI's audio control holds MIDI alone; not with FM1B_CDC; bcdDevice +0.02 (and +0.08). With
+                             it, their names:
+  usb_audio_in_name = "..."  (FELUCCA_UAC_IN_NAME, default the usb_product + " In"), usb_audio_out_name (" Out"), and
+  usb_audio_in_channel_names = ["CH1", ...]   the input's channels', one a channel (FELUCCA_UAC_CH_NAMES); ASCII, 31
+                             characters at most each
   usb_console = true         a USB serial console beside USB MIDI (FM1B_CDC: felucca-bsp's CDC-ACM function, device/
                              console.c): the app's text over plat_console_* (plat.h); FM1B_CDC=0 / 1 in the
                              environment over it
@@ -116,6 +152,28 @@ APP_DIR holds the app (app.h, app.c, its sources) and its fm1.toml:
   usb_host = true            the USB port as a MIDI host when the app asks (FM1B_USB_HOST: felucca-bsp's
                              FELUCCA_USB_HOST, docs/USB_HOST.md; plat_usb_host in plat.h): a USB-MIDI controller or
                              synth, directly or behind one powered hub (the FM-1 gives no power). Boot is a device
+  conf_gen = "x.py args"     a script of the app (cwd APP_DIR) whose output, fm1.toml lines (ble = false), replaces the
+                             file's own before the build: a setting the app's configuration chooses
+  app_end = 0xCE000          a bigger app slot (FM1B_APP_END; FM1B_APP_END=0x... in the environment for one build): the
+                             app area [0x4000, app_end) instead of [0x4000, 0x93000), on a 4 KiB boundary up to 0xE0000
+                             (app.bin up to app_end - 0x5044 B); the code may then reach past the old end, plat.h's data
+                             area starts at app_end when that is above 0x97000 (PLAT_DATA_LO), XDATA0 is what is left of
+                             [0x93000, 0x97000) above it, the store (APP_STORE_MAP, the pool) and APP_RES_BASE stay at
+                             or above PLAT_DATA_LO (checked here), and the update loader (felucca-bsp's, FL_APP_END)
+                             writes the bigger area. Every loader, with app_end or without, compares slots before an
+                             install (LDR_SLOT_SWITCH): over an app whose area ends higher, that app's code above this
+                             one's end is erased first (it would read as this app's data). An app whose app_end grows
+                             loses what it kept below the new end (the install writes code there): README.md, "A bigger
+                             app slot", also for m-bootloader's MIDI mode, which writes the area without the loader
+  app_clear_end = 0xDA000    with app_end only: what an install over an app with a smaller slot erases first, [app_end,
+                             app_clear_end) (the data the other app kept where this one keeps its own)
+  app_steps = [[0x93000, 0, 0x93000], [0xB5000, 3, 0xD8000], [0xCE000, 1, 0xDA000]]
+                             with app_end: every end the app may have been installed with, each [end, step, R] (R: the
+                             top of what that step keeps elsewhere than the first, normal one); the loader then uses one
+                             rule for every pair instead of app_clear_end: another step's app before, [app_end, max(R_old,
+                             R)) erased; another build of its own step, only its longer code's tail; an end not listed,
+                             [app_end, app_clear_top) (felucca-bsp ldr_core.c LDR_STEPS)
+  app_clear_top = 0xDA000    with app_steps: no switch clears at or past it
   mirror = true              the screen and panel mirrored over USB (FM1B_MIRROR: device/mirror.c; web/mirror/,
                              tools/fm1_mirror.py), the panel played from the host; FM1B_MIRROR=1 in the environment
                              builds it in whatever fm1.toml says (an app's demo build), FM1B_POOL_SPARE=N the
@@ -127,8 +185,25 @@ APP_DIR holds the app (app.h, app.c, its sources) and its fm1.toml:
                              pads' LED frame)
   msc = true                 disk mode: the FM-1 as a USB drive of the app's blocks (FM1B_MSC: device/msc.c, plat_disk_* in
                              plat.h; felucca-bsp usb.c FELUCCA_MSC), no USB MIDI or audio meanwhile
-  lcd_panel = true           the M-VAVE panel's own ST7789V setup after the reset (FM1B_LCD_PANEL: porch, gate voltages, VCOM
-                             0x18, supplies, 60 Hz, gammas; device/lcd.c LCD_SEQ). Off: the init is byte-identical
+  sd = true                  a microSD card and its files (FM1B_SD: device/sd.c, lib/sd_fs.c, FatFs in lib/fatfs; plat_sd_* in
+                             plat.h; felucca-bsp's fm1_sd_hw.h): a card mod, the m-card board on the FM-1 (docs/SD.md)
+  sd_read_ahead = 16         with sd: an app's read stream (plat_sd_read_open) read ahead in SPI1's interrupt, up to this many
+                             blocks (FM1B_SD_AHEAD: device/sd_ahead.h; ~544 B of the pool each), so the card streams on
+                             while the render holds the main loop up. 0 (the default): read as plat_sd_read_next asks
+  sd_clock_fine = true       with sd: the start's clock search (and the steps down after errors) through every clock SPI1
+                             has between 20 and 5 MHz (20 15 12 10 8.57 7.5 6.67 6 5; FM1B_SD_FINE), not 20 15 10 5: a
+                             board whose ceiling falls between them runs nearer it; the start tries more steps on it
+  sd_sck_hd = true           with sd: SCK driven hard during the card's sessions (felucca-bsp FM1_SD_SCK_HD; the panel
+                             keeps its drive): one FM-1 with an earlier board read right at 10 MHz with it, 8.57 without
+  lcd_panel = false          on by default: the M-VAVE panel's own ST7789V setup in its firmware's order (FM1B_LCD_PANEL: porch,
+                             gate voltages, VCOM 0x18, supplies, 60 Hz, gammas; device/lcd.c LCD_SEQ). The newer FM-1s
+                             (flash JEDEC 0xB36014) show washed-out colours, no reds or a blank screen without it; the first
+                             FM-1s look the same. false: the bare init as before 2026-11-29 (reset, colour format, scan,
+                             inversion). Either way the panel runs at the fast clock (LCD_BAUD, 60 MHz) on every FM-1.
+                             Off by default on the SMK-37 (board = "smk37"): its panel keeps the bare init
+  lcd_slow_newer = true      with lcd_panel: the newer FM-1s' panel (flash JEDEC 0xB36014) at M-VAVE's own 12 MHz
+                             (FM1B_LCD_SLOW_NEWER: device/lcd.c LCD_BAUD_NEWER 4), for a panel that shows noise at the fast
+                             clock; a busy screen takes ~3x as long to send. Other FM-1s keep the fast clock
   backup = true              backup and restore of the app's saved objects over USB (FM1B_BACKUP: device/backup.c;
                              tools/fm1_backup.py); app.h gives APP_BACKUP_OBJS, _MAGIC, _VERSION and the app_backup_* hooks
   resources = "FILE"         the resource region (FM1B_RES: device/res.c, plat_res in plat.h; with backup): FILE (relative
@@ -140,6 +215,18 @@ APP_DIR holds the app (app.h, app.c, its sources) and its fm1.toml:
                              compiled in. resources_what (and
                              resources_what_ja): what it holds, in the installer's words ("the 909 cymbals"). The FM-1
                              only: the SMK-37's update loader has none (its store is above BTIF), so refused there
+  extras = ["FILE@ADDR"]     extra regions the package carries for the update loader to write after the app and the
+                             resource region (felucca-bsp loader/ldr_core.c ldr_xres; tools/fm1pkg_make.py --extra):
+                             each FILE's raw bytes (relative to APP_DIR, {gen} as for resources) at ADDR, whole sectors
+                             of PLAT_XDATA0 [0x93000, 0x97000) or PLAT_XDATA1 [0xE5000, 0xFC000), at most four, in the
+                             order written, each one's first sector last. The loader keeps no record there: the app
+                             checks its own header and CRC (put the region that holds them last); keep bytes 0xF06..0xF07
+                             of every sector off "AT" (an update record's mark: the loader stops that region there).
+                             Any host that installs the package brings them, as the resource region. An empty
+                             FILE is left out (a build with nothing there)
+  companion = true           the companion services over USB (FM1B_COMPANION: device/companion.c, docs/COMPANION.md;
+                             tools/fm1_companion.py): what the firmware is and has, its files and its parameters, for
+                             the site's companion/ page or a tool; the browser emulator gets its part "port" with it
   cpu2 = true                the second core (FM1B_CPU2: device/cpu2.c, plat_cpu2_* in plat.h, on felucca-bsp's
                              chip/fm1_cpu1.*): a worker for a part of the render. A failure of it (a misread, a
                              fault, a late job) restarts the FM-1, the reason in the crash record (Melodee's releases)
@@ -187,11 +274,15 @@ APP_DIR holds the app (app.h, app.c, its sources) and its fm1.toml:
   cpu_clock = 396            the CPU at 396 MHz instead of the stock 360 (FM1B_CPU_396: PLL1's multiplier 297, felucca-bsp
                              fm1_clock_pll1; set after safe mode's choice, so two hung starts fall back to 360; fm1-base
                              puts the stock clock back before its resets and updates). JieLi's top, not for mass
-                             production: try it on several FM-1s before a release. Off by default (360)
+                             production: try it on several FM-1s before a release. Off by default (360). An app may
+                             choose it at each start instead (its own setting: plat.h APP_CPU_396)
   audio_ahead = true         audio_aside a block ahead (FM1B_AUDIO_AHEAD): the block rendered last time copied in first,
                              then the next rendered, so a render may run up to two halves long without a dropout (a
-                             spike at a chord's start); two late in a row drop a half as before. One block (5.8 ms) more
-                             latency; implies audio_aside. Off by default
+                             spike at a chord's start); a half is dropped only when one missed anyway, so a run of late
+                             renders that catches up plays whole and the main loop waits (at most ~0.6 s, at a load of
+                             99 %). One block (5.8 ms) more latency; implies audio_aside. Off by default
+  audio_behind               no longer used (2026-11-27: the count of late renders before a dropped half; a half is now
+                             dropped only when one missed anyway); still accepted, ignored
   input_hz = 5000            the input scan's rate: keys, buttons, knobs and LEDs, one of the 11 columns a tick
                              (FM1B_INPUT_HZ: device/unity.c, felucca-bsp's boards/fm1/fm1_input.h FM1_INPUT_HZ, which
                              derives every count of ticks or frames from it: times stay times). 10000 (the default, as
@@ -244,6 +335,29 @@ app.h); the build prints what it has.
                              calls the platform through plat.h, runs in a task of its own (plat_net_task)
   net_include = ["tls/inc"]  more include directories for those, relative to APP_DIR
   net_cflags = ["-DX=0"]     more flags for those
+  wifi_stack = "own"         with wifi, and ble with ble_stack = "own": fm1-base's own Wi-Fi stack instead (wifi/ and
+                             device/wifi_own.c, Henri David's from Optimist; FM1B_WIFI_OWN): a WPA2-PSK station, a small
+                             IP layer (ARP, DHCP, IGMP, UDP: plat_net_udp_*), on the radio the own Bluetooth stack
+                             starts, Bluetooth and WiFi together; nothing of the SDK's linked, no shim, no lwIP, no task
+                             (net is not built). The radio's buffers are checked to sit below 0x01C20000 (the frame DMA)
+  link = true                with wifi_stack = "own": Ableton Link (link/: GPL-3.0-only, an opt-in part: FM1B_LINK,
+                             plat_link_*); the build refuses it unless licence = "GPL-3.0-only" (or "-or-later") says
+                             the firmware as a whole is GPL-3.0 (LICENSING.md)
+  wifi_ap = true             with wifi_stack = "own": MODE AP, the FM-1 as the access point (device/wifi_own_ap.c,
+                             wifi/wifi_ap.c, wifi_ap_dhcp.c; FM1B_WIFI_AP, plat_wifi_ap_*): WPA2-PSK, up to 4 clients,
+                             DHCP on 192.168.4.0/24, Link (with link) over it; WIFI_MODE_AP / WIFI_MODE_AP_MAN. With no
+                             typed password, one made for the FM-1 at random and kept (plat_wifi_ap_default_key)
+  wifi_jank = true           with wifi_stack = "own": MODE JANK (FM1B_WIFI_JANK, wifi/wifi_jank.h), the FM-1s of a group on
+                             one channel with no access point. Its frames are open (no keys): anyone in range can read
+                             them and send into the group, so it is off by default
+  usb_net = true             with wifi_stack = "own": a USB network adapter (FM1B_USB_NET: felucca-bsp's CDC-NCM
+                             function; wifi/wifi_usbnet.h): the IP layer and Link on the cable while the Wi-Fi is OFF or
+                             in MODE JANK, and in MODE JANK the computer on the group's air. It takes the console's
+                             endpoints and the audio output's feedback's: with usb_console or usb_audio_out_feedback it is
+                             presented only when the app asks (plat_usb_net_present), in their place
+  wifi_mem = "app"          with wifi_stack = "own": Link's node (1.8 KB) and the access point's state (1.7 KB) lent by
+                             the app while they may run, not static RAM (FM1B_WIFI_MEM; plat.h plat_link_mem,
+                             plat_wifi_ap_mem): an app whose arena gets them back while Wi-Fi is off. Default "static"
   gen = ["tools/places.py --out {gen}/places.h"]   the app's generators, run before the build (relative to APP_DIR;
                              {gen} is the generated headers' directory, on the include path)
   asm = ["cpu1/entry.S"]     the app's own assembly units (relative to APP_DIR), assembled as felucca-bsp's are; an
@@ -288,12 +402,27 @@ Outputs in APP_DIR/build/: NAME.bin (app), loader/ota.bin (update loader), NAME.
 (firmware-usb.json from --no-ble; every build writes it, --host, --web and --rfm1 too). An app in a firmware's
 repository (APP_DIR named app) also has the repository's firmware.json written, when it changes.
 
-The JieLi toolchain is Linux x86-64 only. JIELI_TOOLCHAIN points at it; on
-macOS (or with JIELI_DOCKER=1) each tool runs in a linux/amd64 container.
+The JieLi toolchain is Linux x86-64 only. JIELI_TOOLCHAIN points at it, or tools/setup_toolchain.sh puts the pinned
+one in .toolchain/ (tools/toolchain.lock), where this looks when JIELI_TOOLCHAIN is unset; on macOS (or with
+JIELI_DOCKER=1) the tools run in a linux/amd64 container (Docker or podman, the first that answers): the image
+pinned by digest in the lock (distroless's cc, JIELI_DOCKER_IMAGE overrides it), as the user, with no network and no
+capabilities. One long-lived container serves every build of the tree; FM1B_ISOLATE=1 gives each tool a run of its
+own instead, with the tree read-only (tc). The package's three SDK files come from $AC79_SDK or from
+.toolchain/ac79-sdk (the same script).
+
+  toolchain = "open"         (or FM1B_TOOLCHAIN=open in the environment; "jieli", the default, over fm1.toml's) the open
+                             pi32v2 LLVM toolchain instead (github.com/jvitkauskas/pi32v2-llvm: clang, ld.lld,
+                             llvm-objcopy, llvm-objdump), run natively, no container: FM1B_OPEN_TC its bin/ (default
+                             ~/.pi32v2-llvm/current/bin). JieLi's -mfprev1 is left out (open_tool); llvm-objdump's text
+                             is rewritten as JieLi's objdump's for the checks (open_dis). FM1B_OPEN_CFLAGS: more flags for
+                             every unit, FM1B_OPEN_UNITY_CFLAGS for the unity build only (an experiment's: "-mllvm
+                             -enable-machine-outliner"); FM1B_OPEN_LDFLAGS for ld.lld. Not yet with JieLi's Bluetooth or
+                             WiFi libraries (ble_stack = "own" only). An experiment (2026-11-26, LOOM-8): not tried on an FM-1
 """
 import argparse
 import functools
 import hashlib
+import json
 import os
 import platform
 import re
@@ -318,7 +447,22 @@ APP_XIP = 0x02000120                # app.bin offset 0 in the XIP map; the SPL j
 APP_SLOT = fm1pkg_make.APP_SLOT     # the FM-1's; the board's in main()
 LOADER_LOAD = 0x01C0A800
 LOADER_NAME = b"usb_hid_ota.bin"    # the file name the SPL looks for
-DOCKER_IMAGE = os.environ.get("JIELI_DOCKER_IMAGE", "debian:bookworm-slim")
+def locked_image():
+    """the container the JieLi tools run in, pinned by digest in tools/toolchain.lock beside every other pin: distroless's
+    cc image, which has what the tools need (glibc, libstdc++, libgcc), busybox for the long-lived container's
+    keep-alive (its debug variant), and no package manager.
+    JIELI_DOCKER_IMAGE overrides it; a checkout without the lock line falls back to Debian's tag, as before"""
+    try:
+        for line in (SRC / "tools" / "toolchain.lock").read_text().splitlines():
+            f = line.split()
+            if f and f[0] == "build-image":
+                return f"{f[4]}@sha256:{f[3]}"
+    except OSError:
+        pass
+    return "debian:bookworm-slim"
+
+
+DOCKER_IMAGE = os.environ.get("JIELI_DOCKER_IMAGE") or locked_image()
 CFLAGS = ["-Os", "-ffunction-sections", "-fno-builtin", "-Wall", "-Wno-unused-function"]
 # the AC79's single-precision FPU (the SDK's own flags); no fused multiply-add, so the host
 # build (-ffp-contract=off) computes the same samples
@@ -338,7 +482,10 @@ VERSION = None                      # APP_VERSION for release builds (default: "
 RELEASE = None                      # --release X.Y as given: the release's file names (NAME-X.Y.fwsc, NAME-X.Y.rfm1)
 BLE = False                         # fm1.toml ble = true, unless --no-ble
 OWN = False                         # with BLE: fm1.toml ble_stack = "own" (bt/, no JieLi library)
-WIFI = False                        # fm1.toml wifi = true
+WIFI = False                        # fm1.toml wifi = true (JieLi's WiFi libraries and lwIP)
+WIFI_OWN = False                    # fm1.toml wifi = true, wifi_stack = "own" (wifi/, device/wifi_own.c)
+LINK = False                        # fm1.toml link = true (link/, with WIFI_OWN)
+WIFI_AP = False                     # fm1.toml wifi_ap = true (MODE AP: device/wifi_own_ap.c, with WIFI_OWN)
 CPU2 = False                        # fm1.toml cpu2 = true (FM1B_CPU2=0 / 1 in the environment: without / with)
 STEM = None                         # the build's file names: NAME, or NAME-usb (--no-ble)
 BOARD = "fm1"                       # fm1.toml board (FM1B_BOARD): felucca-bsp boards/<BOARD>/
@@ -350,17 +497,22 @@ BT_SYMS = ("btstack_init", "bt_ble_init", "bt_max_pwr_set", "le_controller_set_m
 
 
 def read_conf(path):
-    """fm1.toml: key = "string" | number | true | false | ["string", ...] (a list may go on over several lines),
+    return parse_conf(path.read_text(), path)
+
+
+def parse_conf(text, path):
+    """fm1.toml: key = "string" | number | true | false | ["string", ...] | [[number, ...], ...] (a list may go on over
+    several lines),
     # comments (the little TOML a firmware needs)"""
     conf = {}
     pending, start = "", 0
-    for no, line in enumerate(path.read_text().splitlines(), 1):
+    for no, line in enumerate(text.splitlines(), 1):
         line = re.sub(r"\s+#.*$", "", line).strip()
         if not line or line.startswith("#"):
             continue
         if pending:                                  # a list's next line
             line, no = pending + " " + line, start
-        if re.match(r"[A-Za-z_][A-Za-z0-9_]*\s*=\s*\[", line) and "]" not in line:
+        if re.match(r"[A-Za-z_][A-Za-z0-9_]*\s*=\s*\[", line) and line.count("[") > line.count("]"):
             pending, start = line, no
             continue
         pending = ""
@@ -368,7 +520,10 @@ def read_conf(path):
         if not m:
             raise SystemExit(f"{path}:{no}: not key = value")
         v = m.group(2)
-        if v.startswith("["):
+        if v.startswith("[["):                       # a list of number lists (app_steps)
+            conf[m.group(1)] = [[int(x, 0) for x in row.split(",") if x.strip()]
+                                for row in re.findall(r"\[([^\[\]]*)\]", v[1:-1])]
+        elif v.startswith("["):
             conf[m.group(1)] = re.findall(r'"([^"]*)"', v)
         elif v.startswith('"'):
             conf[m.group(1)] = v.strip('"')
@@ -392,64 +547,226 @@ def board_conf(conf, board):
 
 
 def toolchain():
+    """JIELI_TOOLCHAIN, else the pinned one tools/setup_toolchain.sh put in .toolchain/, else tools/get_toolchain.sh's"""
     tc = os.environ.get("JIELI_TOOLCHAIN")
-    if not tc or not (Path(tc) / "pi32v2" / "bin" / "clang").exists():
-        raise SystemExit("JIELI_TOOLCHAIN must point at the JieLi Linux toolchain "
-                         "(the directory with pi32v2/ and common/; see tools/get_toolchain.sh)")
-    return Path(tc).resolve()
+    for d in ([Path(tc)] if tc else [SRC / ".toolchain" / "jieli" / "toolchain", Path.home() / ".jieli" / "toolchain"]):
+        if (d / "pi32v2" / "bin" / "clang").exists():
+            return d.resolve()
+    raise SystemExit("JIELI_TOOLCHAIN must point at the JieLi Linux toolchain (the directory with pi32v2/ and common/; "
+                     "tools/setup_toolchain.sh pins one in .toolchain/, tools/get_toolchain.sh fetches the latest)")
+
+
+def open_tc():
+    """the open toolchain's bin/ (FM1B_TOOLCHAIN=open or fm1.toml toolchain = "open"): pi32v2-llvm's clang, ld.lld and
+    binary tools (github.com/jvitkauskas/pi32v2-llvm), run natively; FM1B_OPEN_TC, else ~/.pi32v2-llvm/current/bin"""
+    d = Path(os.environ.get("FM1B_OPEN_TC") or Path.home() / ".pi32v2-llvm" / "current" / "bin").expanduser()
+    if not (d / "clang").exists() or not (d / "ld.lld").exists():
+        raise SystemExit(f"build: the open toolchain is not at {d} (FM1B_OPEN_TC: its bin/, with clang and ld.lld; "
+                         "github.com/jvitkauskas/pi32v2-llvm releases)")
+    return d.resolve()
+
+
+OPEN = False                        # the open toolchain (open_tc): FM1B_TOOLCHAIN=open, or fm1.toml toolchain = "open"
+# JieLi's compiler flags the open clang has no use for: -mfprev1 (its FPU revision: the open one has r3's), the assembler
+# choice (the open clang's is integrated)
+OPEN_DROP = {"-mfprev1", "-integrated-as"}
+
+
+def open_dis(text, syms):
+    """llvm-objdump -d's text as JieLi's objdump prints it, for the checks that read it (ramcode.py, romref.py,
+    stack_depth.py, boot_pack.py, mul64_near_loads): a function's label "name:" alone on its line (llvm-objdump:
+    "02000120 <name>:"), the address without leading zeros, and the annotations JieLi's gives:
+      - a branch "call N <name+0x4 : 2000124 >" (llvm-objdump: "<name+0x4>"; the target is the instruction's address +
+        its length + N, as JieLi's: checked against every branch to a symbol of one name in LOOM-8, 23,078 of them);
+      - a constant loaded by a long form (4 or 6 bytes) "r1 = 29392640 <name+0x2418 : 1c07f00 >": the nearest symbol at
+        or below it (llvm-objdump gives none; romref.py reads a load by its "<").
+    The compiler's local labels inside a function (.LBB*: a jump table's targets, .Ljta*: the table, ".L0 ": an if
+    block's) are no function's start: their label lines go, and a branch to one is named by the function it is in (as
+    JieLi's text: "<fn+0x5e8 : ...>"); a table's words then read as stack_depth.py reads them (word_table_end)"""
+    import bisect
+    tab = sorted({(int(m[1], 16), m[2]) for m in re.finditer(r"^([0-9a-f]+) [^\n]*?\t[0-9a-f]+ ([^\s]+)$", syms, re.M)
+                  if not m[2].startswith(".L")})
+    at = [a for a, _ in tab]
+    fns = sorted((int(m[1], 16), int(m[2], 16)) for m in re.finditer(r"^([0-9a-f]+) .{6}F \S+\t([0-9a-f]+) ", syms, re.M))
+    fn_at = [a for a, _ in fns]
+
+    def inside(a):                               # (strictly inside a function: not its start)
+        i = bisect.bisect_right(fn_at, a) - 1
+        return i >= 0 and fns[i][0] < a < fns[i][0] + fns[i][1]
+
+    def near(v):
+        i = bisect.bisect_right(at, v) - 1
+        if i < 0:
+            return f"0 : {v:x}"
+        return f"{tab[i][1]}+{v - tab[i][0]:#X} : {v:x}".replace("0X", "0x").replace("+0x0 :", " :")
+    out = []
+    label = re.compile(r"^([0-9a-f]+) <([^>]+)>:$")
+    line = re.compile(r"^\s*([0-9a-f]+):\s((?:[0-9a-f]{2} )+)\s*\t+(.*)$")
+    branch = re.compile(r"\b(?:call|goto) (-?\d+) <([^<>]+)>$")
+    load = re.compile(r"^(\w+) = (-?\d+)$")
+    for ln in text.splitlines():
+        m = label.match(ln)
+        if m:
+            if not (m[2].startswith(".L") and inside(int(m[1], 16))):
+                out += ["", f"{m[2]}:"]
+            continue
+        m = line.match(ln)
+        if not m:
+            out.append(ln)
+            continue
+        addr, raw, ins = int(m[1], 16), m[2], m[3]
+        size = len(raw.split())
+        b, ld = branch.search(ins), load.match(ins)
+        if b:
+            to = (addr + size + int(b[1])) & 0xFFFFFFFF
+            ins = ins[:b.start(2) - 1] + f"<{near(to)} >"
+        elif ld and size >= 4:
+            ins += f" <{near(int(ld[2]) & 0xFFFFFFFF)} >"
+        out.append(f" {addr:x}:    {raw:<18}\t{ins}")
+    return "\n".join(out) + "\n"
+
+
+def open_tool(tool, rel):
+    """JieLi's tool and arguments -> the open toolchain's command (open_tc): clang, ld.lld, llvm-objcopy, llvm-objdump"""
+    b = open_tc()
+    name = tool.rsplit("/", 1)[-1]
+    if tool == "cc":
+        extra = os.environ.get("FM1B_OPEN_CFLAGS", "").split()   # (an experiment's flags, e.g. the machine outliner)
+        if any(str(a).endswith(("unity.c", "unity.ll", "unity.pass.ll")) for a in rel):   # (the unity build alone: the
+            extra += os.environ.get("FM1B_OPEN_UNITY_CFLAGS", "").split()                # main loop's -Oz / minsize code)
+        return [str(b / "clang"), "-target", "pi32v2", *[a for a in rel if a not in OPEN_DROP], *extra]
+    if name == "ld":
+        out, skip = [], False
+        for a in rel:
+            if skip:
+                skip = False
+            elif a == "--plugin":                 # (LTO is the linker's own: no plugin; --plugin-opt=... it takes)
+                skip = True
+            else:
+                out.append(a)
+        return [str(b / "ld.lld"), *out, *os.environ.get("FM1B_OPEN_LDFLAGS", "").split()]
+    if name == "objcopy":
+        return [str(b / "llvm-objcopy"), *rel]
+    if name == "objdump":
+        return [str(b / "llvm-objdump"), *[("--" + a[1:]) if a.startswith("-mcpu=") else a for a in rel]]
+    if name in ("llvm-ar", "ar"):
+        return [str(b / "llvm-ar"), *rel]
+    raise SystemExit(f"build: the open toolchain has no stand-in for JieLi's {tool}")
 
 
 def use_docker():
+    if OPEN:                        # (the open toolchain runs natively)
+        return False
     native = platform.system() == "Linux" and platform.machine() in ("x86_64", "AMD64")
     return os.environ.get("JIELI_DOCKER", "0" if native else "1") == "1"
 
 
+# Both containers run as the user, not root, with no network, no capabilities, no privilege gain, a process limit, a
+# read-only root and a scratch /tmp. Rootless podman applies the process limit only where systemd delegates the pids
+# controller to the user; with cgroupfs it leaves it unset, and says nothing.
+DOCKER_HARDEN = ["--platform", "linux/amd64", "--network", "none", "--cap-drop", "ALL",
+                 "--security-opt", "no-new-privileges", "--read-only", "--tmpfs", "/tmp"]
 _BUILDER = None
 _BUILDER_LOCK = __import__("threading").Lock()
+_CTR = None
+_CTR_LOCK = __import__("threading").Lock()
+
+
+def ctr():
+    """the container tool: Docker or podman, the first whose info answers (asked once a build), so podman needs no
+    docker alias and a docker installed with no daemon running doesn't hide a working podman. With neither, the
+    build stops with what each said (no daemon, no permission on its socket)"""
+    global _CTR
+    with _CTR_LOCK:
+        if not _CTR:
+            said = []
+            for c in ("docker", "podman"):
+                try:
+                    r = subprocess.run([c, "info"], capture_output=True, text=True)
+                except OSError:             # not installed, which is expected of one of the two: try the other
+                    said.append(f"  {c}: not installed")
+                    continue
+                if not r.returncode:
+                    _CTR = c
+                    break
+                said.append(f"  {c} info: " + (r.stderr.strip().splitlines() or ["failed"])[-1])
+            else:
+                raise SystemExit("build: the JieLi tools need a container here, and neither Docker nor podman answers\n"
+                                 + "\n".join(said))
+        return _CTR
+
+
+@functools.cache
+def userns():
+    """--userns=keep-id under rootless podman. There the user is root in the container's user namespace, so --user's
+    uid is one of the user's subuids, which can't write the user's build directory; keep-id maps the user to their
+    own uid. Docker and rootful podman need nothing"""
+    if ctr() != "podman":
+        return []
+    r = subprocess.run(["podman", "info", "--format", "{{.Host.Security.Rootless}}"], capture_output=True, text=True)
+    if r.returncode:
+        raise SystemExit("build: podman info cannot say whether podman is rootless\n" + r.stderr)
+    return ["--userns=keep-id"] if r.stdout.strip() == "true" else []
 
 
 def builder():
-    """one long-lived toolchain container per source tree (starting a container per tool call cost
-    most of the build); it stops by itself after an hour without a build"""
+    """one long-lived toolchain container per source tree (starting a container per tool call cost most of the build);
+    it stops by itself after an hour without a build. Its name hashes how it is started, so a container started with
+    other flags, another image or another toolchain is never reused"""
     global _BUILDER
     with _BUILDER_LOCK:            # the loader and the app build in parallel: start it once
-        return _builder_start()
-
-
-def _builder_start():
-    global _BUILDER
-    if _BUILDER:
-        return _BUILDER
-    name = "jieli-" + hashlib.sha1(str(ROOT).encode()).hexdigest()[:10]
-    st = subprocess.run(["docker", "inspect", "-f", "{{.State.Running}}", name], capture_output=True, text=True)
-    if st.stdout.strip() == "true" and subprocess.run(   # (a tree made again at the same path within the hour, a
-            ["docker", "exec", "-w", "/work", name, "test", "-e", f"/work/{APP.relative_to(ROOT)}/fm1.toml"],
-            capture_output=True).returncode:             # release's PREPARE then DELIVER: its mount is the folder gone)
-        st = subprocess.CompletedProcess([], 0, "false")
-    if st.stdout.strip() != "true":
-        subprocess.run(["docker", "rm", "-f", name], capture_output=True)
-        r = subprocess.run(["docker", "run", "-d", "--rm", "--name", name, "--platform", "linux/amd64",
-                            "-v", f"{ROOT}:/work", "-v", f"{toolchain()}:/opt/jieli:ro", "-w", "/work",
-                            DOCKER_IMAGE, "sh", "-c", "sleep 3600"], capture_output=True, text=True)
+        if _BUILDER:
+            return _BUILDER
+        args = [*DOCKER_HARDEN, *userns(), "--pids-limit", "512", "--user", f"{os.getuid()}:{os.getgid()}",
+                "-v", f"{ROOT}:/work", "-v", f"{toolchain()}:/opt/jieli:ro", "-w", "/work",
+                "--entrypoint", "sh", DOCKER_IMAGE, "-c",
+                # the keep-alive, in the image's shell (busybox, in distroless's debug variant); each build touches it.
+                "touch /tmp/alive; while [ $(( $(date +%s) - $(stat -c %Y /tmp/alive) )) -lt 3600 ]; do sleep 30; done"]
+        name = "jieli-" + hashlib.sha1(repr(args).encode()).hexdigest()[:10]
+        st = subprocess.run([ctr(), "inspect", "-f", "{{.State.Running}}", name], capture_output=True, text=True)
+        if st.stdout.strip() == "true" and subprocess.run(   # (a tree made again at the same path within the hour, a
+                [ctr(), "exec", "-w", "/work", name, "test", "-e", f"/work/{APP.relative_to(ROOT)}/fm1.toml"],
+                capture_output=True).returncode:             # release's PREPARE then DELIVER: its mount is the folder gone)
+            st = subprocess.CompletedProcess([], 0, "false")
+        if st.stdout.strip() == "true":
+            r = subprocess.run([ctr(), "exec", name, "touch", "/tmp/alive"], capture_output=True, text=True)
+        else:
+            subprocess.run([ctr(), "rm", "-f", name], capture_output=True)
+            r = subprocess.run([ctr(), "run", "-d", "--rm", "--name", name, *args], capture_output=True, text=True)
         if r.returncode:
             sys.stderr.write(r.stderr)
             raise SystemExit("build: cannot start the toolchain container")
-    else:                           # an hour from now again
-        subprocess.run(["docker", "exec", "-d", name, "sh", "-c", "sleep 3600 && kill 1"], capture_output=True)
-    _BUILDER = name
-    return name
+        _BUILDER = name
+        return name
 
 
-def tc(tool, *args):
-    """run a toolchain binary (pi32v2/bin/..., common/bin/...) with cwd ROOT; paths relative to ROOT"""
-    rel = [str(Path(a).resolve().relative_to(ROOT)) if isinstance(a, Path) else a for a in args]
-    if tool == "cc":                # the toolchain's cc wrapper needs python3; call clang directly
+def isolated():
+    """FM1B_ISOLATE=1: a container of its own for each tool, with the tree read-only and only the build directory
+    writable, in place of the long-lived container (which takes the tree read-write). It costs a container start a
+    tool: about twice the build's time"""
+    return os.environ.get("FM1B_ISOLATE", "0") == "1"
+
+
+def tc(tool, *args, cwd=None):
+    """run a toolchain binary (pi32v2/bin/..., common/bin/...) with cwd ROOT (or cwd, under ROOT); paths relative to it.
+    In a container: the long-lived one (builder), or with FM1B_ISOLATE=1 a run of its own (isolated)"""
+    cwd = (cwd or ROOT).resolve()
+    rel = [os.path.relpath(Path(a).resolve(), cwd) if isinstance(a, Path) else a for a in args]   # (may go up: the trim's archive)
+    if tool == "cc" and not OPEN:   # the toolchain's cc wrapper needs python3; call clang directly
         tool, rel = "pi32v2/bin/clang", ["-target", "pi32v2", *rel]
-    if use_docker():
-        cmd = ["docker", "exec", "-w", "/work", builder(), f"/opt/jieli/{tool}", *rel]
-    else:
+    work = Path("/work") / cwd.relative_to(ROOT)
+    if OPEN:                        # (the open toolchain's own tools, natively: open_tool)
+        cmd = open_tool(tool, rel)
+    elif not use_docker():
         cmd = [str(toolchain() / tool), *rel]
-    r = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
+    elif isolated():
+        cmd = [ctr(), "run", "--rm", *DOCKER_HARDEN, *userns(), "--pids-limit", "64",
+               "--user", f"{os.getuid()}:{os.getgid()}", "-v", f"{ROOT}:/work:ro",
+               "-v", f"{OUT}:/work/{OUT.relative_to(ROOT)}", "-v", f"{toolchain()}:/opt/jieli:ro",
+               "-w", str(work), "--entrypoint", f"/opt/jieli/{tool}", DOCKER_IMAGE, *rel]
+    else:
+        cmd = [ctr(), "exec", "-w", str(work), builder(), f"/opt/jieli/{tool}", *rel]
+    r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
     if r.returncode:
         sys.stderr.write(r.stdout + r.stderr)
         raise SystemExit(f"build: {tool} failed")
@@ -473,6 +790,9 @@ def generate():
         env = {**os.environ, "FM1_FONT_FULL": " ".join(CONF.get("font_full", [])),
                "FM1_FONT_TRIM": "1" if CONF.get("font_trim") else "",
                "FM1_FONT_PACK": "1" if CONF.get("font_pack") else ""}
+        if platform.system() == "Darwin":         # Pillow's raqm loads FriBiDi at run time, and uv's own Pythons
+            env["DYLD_FALLBACK_LIBRARY_PATH"] = ":".join(   # don't look in Homebrew's lib (Homebrew's Python does)
+                filter(None, [env.get("DYLD_FALLBACK_LIBRARY_PATH"), "/opt/homebrew/lib", "/usr/local/lib", "/usr/lib"]))
         r = subprocess.run([sys.executable, *map(str, c)], capture_output=True, text=True, env=env)
         sys.stdout.write(r.stdout)
         if r.returncode:
@@ -508,7 +828,99 @@ def res_base():
     if not m:
         raise SystemExit("build: fm1.toml resources needs app.h's APP_RES_BASE as a number (#define APP_RES_BASE "
                          "0xAB000u)")
-    return int(m[1], 0)
+    base, end = int(m[1], 0), app_end() or APP_END
+    lo = max(end, 0x97000)            # the data area's start (plat.h PLAT_DATA_LO, felucca-bsp's LDR_DATA_LO)
+    if base < lo:     # (the update loader refuses it at run time: felucca-bsp ldr_res, base < LDR_DATA_LO; and so
+                      # does fm1pkg_make.py ufw below 0x97000)
+        raise SystemExit(f"build: app.h's APP_RES_BASE {base:#x} is below the data area, which starts at {lo:#x}"
+                         + (" (fm1.toml app_end)" if lo > 0x97000 else f" (the app area ends at {end:#x}, XDATA0 "
+                            "up to 0x97000)") + ": the update loader would not write the resources; put the region at or "
+                         "above it")
+    return base
+
+
+STORE_PROBE = """/* tools/build.py store_probe: app.h's store places as the device's compiler sees them (store_values) */
+#include <stdint.h>
+#include "plat.h"
+#include "app.h"
+#ifdef APP_STORE_MAP
+const uint32_t fm1b_probe_map[] = APP_STORE_MAP;
+#endif
+const uint32_t fm1b_probe_area[] = {PLAT_DATA_LO, PLAT_DATA_HI,
+#ifdef APP_STORE_POOL
+    1u, APP_STORE_POOL_BASE, APP_STORE_POOL_N, APP_STORE_POOL_OLD, APP_STORE_POOL_OBJ0, APP_STORE_POOL_OBJN};
+#else
+    0u, 0u, 0u, 0u, 0u, 0u};
+#endif
+"""
+STORE_GLOB = (0xFC000, 0xFF000)     # felucca-bsp's FL_STORE_OK beside the data area: Felucca's globals, its AUTO pair
+STORE_AUTO = (0xE5000, 0xE7000)
+
+
+def store_pairs():
+    """the store's two windows beside the data area (FL_GLOB, FL_AUTO): the FM-1's, or the board's flash map's"""
+    if BOARD == "fm1":
+        return STORE_GLOB, STORE_AUTO
+    text = (BSP / "boards" / BOARD / "fm1_flash.h").read_text()
+    def v(name):
+        m = re.search(rf"^#define {name}\s+(0x[0-9A-Fa-f]+)u", text, re.M)
+        if not m:
+            raise SystemExit(f"build: boards/{BOARD}/fm1_flash.h has no {name}")
+        return int(m[1], 16)
+    return (v("FL_GLOB_LO"), v("FL_GLOB_HI")), (v("FL_AUTO_LO"), v("FL_AUTO_HI"))
+
+
+def store_probe():
+    """the probe's source (STORE_PROBE), compiled beside unity.c with its flags to LLVM IR"""
+    GEN.mkdir(parents=True, exist_ok=True)
+    f = GEN / "store_probe.c"
+    if not f.exists() or f.read_text() != STORE_PROBE:
+        f.write_text(STORE_PROBE)
+    return f
+
+
+def store_values(ir):
+    """the probe's IR -> (APP_STORE_MAP as a list, or None; (data_lo, data_hi, pool?, base, n, old, obj0, objn))"""
+    def arr(name):                # (an array, or a packed struct when it ends in zeros: "[2 x i32] zeroinitializer")
+        m = re.search(rf"^@fm1b_probe_{name} = .*$", ir, re.M)
+        if not m:
+            return None
+        return [v & 0xFFFFFFFF for t in re.finditer(r"\[(\d+) x i32\] zeroinitializer|\bi32 (-?\d+)", m[0])
+                for v in ([0] * int(t[1]) if t[1] else [int(t[2])])]
+    area = arr("area")
+    if not area:
+        raise SystemExit("build: the store probe (store_probe.ll) has no fm1b_probe_area")
+    return arr("map"), tuple(area)
+
+
+def store_errors(store_map, area):
+    """what app.h places in the flash for the store against where the store may be (felucca-bsp FL_STORE_OK, the
+    store's st_erase and st_prog): each A/B pair of APP_STORE_MAP (a pooled object's entry is not used) and the pool's
+    sectors, the old pairs it moves too, whole 4 KiB sectors in the data area [PLAT_DATA_LO, PLAT_DATA_HI) (above the
+    app area: app_end's, or 0x97000), at 0xFC000..0xFEFFF or at 0xE5000..0xE6FFF (a pair, or a pool that fits: JV's
+    settings and calibration share three sectors at 0xFC000). A list of what is not"""
+    data_lo, data_hi, pooled, base, n, old, obj0, objn = area
+    def inside(lo, hi, regions):
+        return any(a <= lo and hi <= b for a, b in regions)
+    errors = []
+    glob, auto = store_pairs()
+    store = [(data_lo, data_hi), glob, auto]
+    for i, at in enumerate(store_map or []):
+        if pooled and obj0 <= i < obj0 + objn:
+            continue
+        if at % 0x1000 or not inside(at, at + 0x2000, store):
+            errors.append(f"APP_STORE_MAP object {i} at {at:#x} (its pair [{at:#x}, {at + 0x2000:#x})): the store "
+                          f"keeps to [{data_lo:#x}, {data_hi:#x})" + (" (above the app area, fm1.toml app_end)"
+                          if data_lo > 0x97000 and BOARD == "fm1" else "") +
+                          f", {glob[0]:#x}..{glob[1] - 1:#x} or {auto[0]:#x}..{auto[1] - 1:#x}")
+    if pooled:
+        hi = base + max(n, old) * 0x1000
+        if base % 0x1000 or not inside(base, hi, store):
+            errors.append(f"APP_STORE_POOL_BASE {base:#x} (the pool and the pairs it moves, [{base:#x}, {hi:#x})): "
+                          f"the pool keeps to the data area [{data_lo:#x}, {data_hi:#x})"
+                          + (" (above the app area, fm1.toml app_end)" if data_lo > 0x97000 and BOARD == "fm1" else "")
+                          + f", {glob[0]:#x}..{glob[1] - 1:#x} or {auto[0]:#x}..{auto[1] - 1:#x}")
+    return errors
 
 
 def res_file(payload):
@@ -580,7 +992,10 @@ def board_flags():
     if BOARD == "fm1":
         return []
     n, name, _, _ = SMK_MODELS[MODEL]
-    return ["-DPLAT_SMK37=1", f"-DPLAT_SMK37_MODEL={n}", f'-DPLAT_SMK37_MODEL_NAME="{name}"']
+    flags = ["-DPLAT_SMK37=1", f"-DPLAT_SMK37_MODEL={n}", f'-DPLAT_SMK37_MODEL_NAME="{name}"']
+    if CONF.get("app_smk_8enc"):
+        flags.append("-DAPP_SMK_8ENC=1")
+    return flags
 
 
 def board_suffix():
@@ -607,6 +1022,13 @@ def build_loader():
     flags = [*CFLAGS, *board_inc()]
     if BOARD == "smk37":                           # the SMK's loader: its windows, identity and layout check (loader.c)
         flags += ["-DLDR_SMK37=1", f'-DLDR_MODEL="{SMK_MODELS[MODEL][2]}"']
+    else:
+        flags.append("-DLDR_SLOT_SWITCH=1")   # every loader compares the installed app's slot with this one's: after an
+                                              # app with a bigger slot, its code above this one's end is erased
+        if app_end():                 # the app's slot: the loader writes it
+            flags += [f"-DFL_APP_END={app_end():#x}u",
+                      *([f"-DLDR_CLEAR_END={CONF['app_clear_end']:#x}u"] if CONF.get("app_clear_end") else []),
+                      *ldr_step_flags()]
     tc_all(("cc", "-c", src / "crt0_ldr.S", "-o", LDR / "crt0_ldr.o"),
            ("cc", *flags, "-c", src / "loader.c", "-o", LDR / "loader.o"))
     elf = LDR / "loader.elf"
@@ -616,6 +1038,8 @@ def build_loader():
                                ("common/bin/objdump", "-d", f"-mcpu={CPU}", elf),
                                ("common/bin/objdump", "-h", elf),
                                ("common/bin/objdump", "-t", elf))
+    if OPEN:
+        dis = open_dis(dis, syms)
     (LDR / "loader.dis").write_text(dis)
     for ln in hdr.splitlines():     # the loader rewrites the flash: nothing may run from XIP
         p = ln.split()
@@ -729,8 +1153,7 @@ def ble_trim(dst):
         w = trim / member.replace(".c.o", "")
         w.mkdir()
         (w / "stub.c").write_text(src + "\n")
-        tc("common/bin/llvm-ar", "x", trim / lib, member)         # (into ROOT, the tools' cwd: moved below)
-        shutil.move(ROOT / member, w / member)
+        tc("common/bin/llvm-ar", "x", trim / lib, member, cwd=w)   # (into w: the tree is read-only in the container)
         tc("cc", "-mcpu=r3", "-mfprev1", "-Oz", "-flto", "-c", w / "stub.c", "-o", w / "stub.bc")
         tc("common/bin/llvm-link", w / member, f"-override={(w / 'stub.bc').resolve().relative_to(ROOT)}",
            "-o", w / "out.bc")
@@ -776,6 +1199,22 @@ def bta_mem_flags():
     if v not in ("app", "static"):
         raise SystemExit(f'build: fm1.toml bt_audio_mem = "{v}": "app" or "static"')
     return ["-DFM1B_BTA_MEM=1"] if v == "app" and CONF.get("bt_audio") else []
+
+
+def bta_jobs_flags():
+    """fm1.toml bt_audio_jobs = true (with bt_audio): the app runs the stream's SBC frames as render jobs (plat.h
+    plat_bta_job*, FM1B_BTA_JOBS). It needs cpu2 (the jobs' lock is the two cores'), and not cpu2_fallback: a second core
+    retired in the middle of a job leaves its frame in flight and the lock's flag set, and the feed's flush would wait
+    for it in the audio interrupt until the watchdog restarts"""
+    if not CONF.get("bt_audio_jobs"):
+        return []
+    if not CONF.get("cpu2"):
+        raise SystemExit("build: fm1.toml bt_audio_jobs = true needs cpu2 = true (the jobs' lock is the two cores')")
+    if CONF.get("cpu2_fallback"):
+        raise SystemExit("build: fm1.toml bt_audio_jobs = true does not go with cpu2_fallback = true (a second core retired "
+                         "in the middle of a job leaves its frame in flight, and the feed would wait for it in the audio "
+                         "interrupt until the watchdog restarts): leave cpu2_fallback off, a failure then restarts the FM-1")
+    return ["-DFM1B_BTA_JOBS=1"]
 
 
 def radio_units():
@@ -868,6 +1307,111 @@ def radio_units():
     return units, objs, libs
 
 
+def usb_audio_flags():
+    """fm1.toml's USB audio settings -> flags (the device's build, and the host simulator's: its USB audio model)"""
+    flags = []
+    for key, flag in (("usb_audio_in", "FM1B_UAC"), ("usb_audio_out", "FM1B_UAC_OUT")):
+        if key in CONF and flag not in os.environ:
+            flags.append(f"-D{flag}={int(bool(CONF[key]))}")
+    if "usb_audio_in_channels" in CONF:
+        ch = CONF["usb_audio_in_channels"]
+        if "usb_audio_channels" in CONF:
+            raise SystemExit("build: usb_audio_in_channels (the app fills every channel) or usb_audio_channels (the master "
+                             "and the app's on 3..N): one way to fill the channels, not both")
+        if "usb_audio_in_24bit" in CONF:
+            raise SystemExit("build: usb_audio_in_24bit is gone: the depth follows usb_audio_in_channels")
+        if ch not in (2, 4, 8) or isinstance(ch, bool):
+            raise SystemExit(f"build: usb_audio_in_channels is 2, 4 or 8, not {ch!r}")
+        flags += [f"-DFM1B_UAC_CH={ch}", "-DFM1B_UAC_CAPTURE=1", f"-DFM1B_UAC_24={int(ch <= 4)}"]   # (24-bit up to 4 channels: 8 fills a packet at 16)
+    if "usb_audio_in_host_clock" in CONF:
+        flags.append(f"-DFM1B_UAC_HOST_CLOCK={int(bool(CONF['usb_audio_in_host_clock']))}")
+    if "usb_audio_out_feedback" in CONF:
+        flags.append(f"-DFM1B_UAC_OUT_FEEDBACK={int(bool(CONF['usb_audio_out_feedback']))}")
+    if "usb_audio_out_24bit" in CONF:
+        flags.append(f"-DFM1B_UAC_OUT_24={int(bool(CONF['usb_audio_out_24bit']))}")
+    v = CONF.get("usb_audio_mem", "static")
+    if v not in ("app", "static"):
+        raise SystemExit(f'build: fm1.toml usb_audio_mem = "{v}": "app" or "static"')
+    if v == "app":                                  # the rings lent by the app while the computer streams (plat_usb_audio_mem)
+        flags.append("-DFM1B_UAC_MEM=1")
+    flags += usb_audio_names()
+    return flags
+
+
+def usb_audio_names():
+    """fm1.toml usb_audio_split and the names it gives the two audio functions and the input's channels -> flags"""
+    keys = ("usb_audio_in_name", "usb_audio_out_name", "usb_audio_in_channel_names")
+    split = bool(CONF.get("usb_audio_split"))
+    if not split:
+        if any(k in CONF for k in keys):
+            raise SystemExit(f"build: {', '.join(k for k in keys if k in CONF)} need usb_audio_split = true")
+        return ["-DFM1B_UAC_SPLIT=0"] if "usb_audio_split" in CONF else []
+
+    def name(v, key):
+        if not isinstance(v, str) or not v or len(v) > 31 or not all(" " <= c <= "~" and c not in '"\\' for c in v):
+            raise SystemExit(f"build: {key} {v!r}: 1..31 ASCII characters, no quote or backslash")
+        return v
+    flags = ["-DFM1B_UAC_SPLIT=1"]
+    for key, macro in (("usb_audio_in_name", "FELUCCA_UAC_IN_NAME"), ("usb_audio_out_name", "FELUCCA_UAC_OUT_NAME")):
+        if key in CONF:
+            flags.append(f'-D{macro}="{name(CONF[key], key)}"')
+    if "usb_audio_in_channel_names" in CONF:
+        names, ch = CONF["usb_audio_in_channel_names"], CONF.get("usb_audio_in_channels", 2)
+        if not isinstance(names, list) or len(names) != ch:
+            raise SystemExit(f"build: usb_audio_in_channel_names: {ch} names, one a channel (usb_audio_in_channels)")
+        flags.append("-DFELUCCA_UAC_CH_NAMES=" + ",".join(f'"{name(n, "usb_audio_in_channel_names")}"' for n in names))
+    return flags
+
+
+USB_DESCRIPTOR_KEYS = {      # fm1.toml keys that change the USB descriptors -> the value that leaves them as before
+    "usb_audio_in": True, "usb_audio_out": True, "usb_audio_first": False, "usb_iad": False, "usb_audio_channels": 2,
+    "usb_audio_in_channels": None, "usb_audio_in_host_clock": False, "usb_audio_out_feedback": False,
+    "usb_audio_out_24bit": False, "usb_audio_split": False, "usb_audio_in_name": None, "usb_audio_out_name": None,
+    "usb_audio_in_channel_names": None}
+
+
+def usb_serial_mix(conf):
+    """the digest of fm1.toml's USB audio configuration and id_prefix for the USB serial number: 24 hex digits (the
+    12 bytes device/usb_serial_mix.h mixes into the chip's ID), or None when every option is at its default (the serial
+    is then the chip's alone, as before). The same for the same configuration and id_prefix, whatever the order of the
+    keys; a key set to its default counts as not set (usb_midi_last's default is true, false with usb_audio_split)"""
+    on = {}
+    for key, default in USB_DESCRIPTOR_KEYS.items():
+        if key in conf and conf[key] != default:
+            on[key] = list(conf[key]) if isinstance(conf[key], (list, tuple)) else conf[key]
+    split_default = int(not conf.get("usb_audio_split"))
+    if "usb_midi_last" in conf and int(conf["usb_midi_last"]) != split_default:
+        on["usb_midi_last"] = int(conf["usb_midi_last"])
+    on = {k: (int(v) if isinstance(v, bool) else v) for k, v in on.items()}
+    if not on:
+        return None
+    text = json.dumps({"id_prefix": conf.get("id_prefix", "FM-1_0"), "usb": on}, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(("fm1-usb-serial-1:" + text).encode()).hexdigest()[:24].upper()
+
+
+def usb_serial_flags():
+    """fm1.toml usb_serial -> flags: the bsp's serial function, and with USB audio options set the digest of the
+    configuration it mixes in (usb_serial_mix; none: the flag of the firmwares out there, alone)"""
+    if not CONF.get("usb_serial"):
+        return []
+    flags = ["-DFELUCCA_USB_SERIAL_FN=fm1_usb_serial"]
+    digest = usb_serial_mix(CONF)
+    if digest:
+        flags.append(f'-DFM1B_USB_SERIAL_MIX="{digest}"')
+    return flags
+
+
+def usb_serial_note(conf):
+    """the note build_app prints (stderr, no flag, nothing in the image) when a USB audio option is on without
+    usb_serial = true: the digest of usb_serial_mix is part of the serial only with it, so a computer would keep taking
+    this firmware for the same device as before; None otherwise"""
+    if conf.get("usb_serial") or usb_serial_mix(conf) is None:
+        return None
+    return ("note: fm1.toml turns on USB audio options without usb_serial = true: a computer keeps treating this firmware "
+            "as the same device as before (Windows binds drivers by VID/PID/serial); set usb_serial = true so the "
+            "configuration is part of the serial")
+
+
 def cache_ram_ways():
     """fm1.toml cache_ram_ways: the data cache's ways used as RAM, 0 (none: off), 2, 4 or 7 (FM1B_CACHE_RAM=N in the
     environment over it)"""
@@ -890,6 +1434,43 @@ def cpu2_stack_flags():
     return [f"-DFM1_CPU1_USTACK_BYTES={n}"]
 
 
+def write_sizes(img, syms):
+    """OUT/sizes.json: this build's budgets, whether or not it fits (a caller that sizes configurations reads it, as
+    a configuration builder does): flash = the app image against the app slot, ram = .data+.bss, pool, ramtext = the RAM code"""
+    def sym(name):
+        mm = re.search(r"^([0-9a-f]+) .*\s" + name + r"$", syms, re.M)
+        return int(mm.group(1), 16) if mm else 0
+    sizes = {"flash": len(img), "ram": sym("_bss_end") - sym("_data_start"), "pool": sym("_pool_end") - sym("_pool_start"),
+             "ramtext": sym("_rt_end") - sym("_rt_start"), "app_slot": app_slot()}
+    (OUT / "sizes.json").write_text(json.dumps(sizes, indent=1) + "\n")
+
+
+def wifi_own_flags(host=False):
+    """the own Wi-Fi stack's switches and include directories (the host's: its simulated radio, host/wifi_air.c)"""
+    if not WIFI_OWN:
+        return []
+    I = (lambda *d: [f"-I{Path(x).resolve()}" for x in d]) if host else inc   # (the host's compiler: absolute paths)
+    f = ["-DFM1B_WIFI=1", "-DFM1B_WIFI_OWN=1", *I(SRC / "wifi")]
+    if host:
+        f = [*I(SRC / "host" / "wifi_fake"), *f]
+    else:                                           # felucca-bsp fm1_ble_rf.h: the radio's start keeps the Wi-Fi IQ entries
+        f.append("-DFM1_RF_WIFI_IQ=1")              # (the tuning's stored calibration); Bluetooth-only builds keep none
+    if LINK:
+        f += ["-DFM1B_LINK=1", *I(SRC / "link")]
+    if WIFI_AP:
+        f.append("-DFM1B_WIFI_AP=1")
+    if CONF.get("wifi_jank"):                       # MODE JANK: open frames, no keys (plat.h FM1B_WIFI_JANK)
+        f.append("-DFM1B_WIFI_JANK=1")
+    if CONF.get("usb_net"):                         # the USB network adapter (plat.h plat_usb_net_*)
+        f.append("-DFM1B_USB_NET=1")
+    v = CONF.get("wifi_mem", "static")
+    if v not in ("app", "static"):
+        raise SystemExit(f'build: fm1.toml wifi_mem = "{v}": "app" or "static"')
+    if v == "app":                                  # Link's node and the access point's state lent (plat.h plat_link_mem)
+        f.append("-DFM1B_WIFI_MEM=1")
+    return f
+
+
 def build_app():
     flags = [*CFLAGS, *FPU, *board_inc(), *inc(SRC / "device", SRC / "include", SRC / "lib", APP, GEN,
                                                *(APP / d for d in CONF.get("include", []) + CONF.get("device_include", [])))]
@@ -902,6 +1483,7 @@ def build_app():
                 flags.append("-DBLE_CENTRAL=3")
         if CONF.get("bt_audio"):                   # Bluetooth audio out (A2DP source, bt/br)
             flags += ["-DFM1B_BT_AUDIO=1", *bta_mem_flags()]
+            flags += bta_jobs_flags()              # the app's render jobs encode the SBC frames (plat_bta_job*)
             if CONF.get("bt_log"):                 # its step-by-step lines on the radio's log (fm1_remote.py log)
                 flags.append("-DFM1B_BT_LOG=1")
         if CONF.get("ble_midi_time"):              # BLE MIDI in by the sender's time (plat_midi_in_t24), transport not held
@@ -920,27 +1502,31 @@ def build_app():
             flags.append("-DFM1B_BLE_CENTRAL=1")
     if WIFI:
         flags += ["-DFM1B_WIFI=1", "-DSHIM_WIFI=1", *inc(SRC / "ble" / "shim")]
+    flags += wifi_own_flags()
     flags += opt_flags()
-    for key, flag in (("usb_audio_in", "FM1B_UAC"), ("usb_audio_out", "FM1B_UAC_OUT")):
-        if key in CONF and flag not in os.environ:
-            flags.append(f"-D{flag}={int(bool(CONF[key]))}")
+    flags += usb_audio_flags()
     if CONF.get("usb_audio_first"):
         flags.append("-DFELUCCA_UAC_AS_FIRST=1")
-    midi_last = CONF.get("usb_midi_last", True)   # (the bsp leaves it out without the USB audio input)
+    if CONF.get("usb_console") and "FM1B_CDC" not in os.environ:
+        if CONF.get("usb_audio_out_feedback") or CONF.get("usb_audio_split"):
+            raise SystemExit("build: usb_console's endpoint (EP3) is usb_audio_out_feedback's and usb_audio_split's: "
+                             "not with them")
+        flags.append("-DFM1B_CDC=1")              # the USB serial console (device/console.c)
+    midi_last = CONF.get("usb_midi_last", not CONF.get("usb_audio_split"))   # (the bsp leaves it out without the USB audio input)
     if midi_last not in (True, False, 0, 1, 2):
         raise SystemExit(f"fm1.toml: usb_midi_last is true, false or 2, not {midi_last!r}")
+    if CONF.get("usb_audio_split") and (midi_last or CONF.get("usb_iad")):
+        raise SystemExit("build: usb_audio_split has its own interface order and IADs: not with usb_midi_last or usb_iad")
     flags.append(f"-DFELUCCA_UAC_MIDI_LAST={int(midi_last)}")
     if CONF.get("usb_iad"):
         flags.append("-DFELUCCA_UAC_IAD=1")
-    if CONF.get("usb_console") and "FM1B_CDC" not in os.environ:
-        flags.append("-DFM1B_CDC=1")              # the USB serial console (device/console.c)
     if CONF.get("crash_history") or CONF.get("debug_stats"):
         flags.append("-DFM1B_CRASHLOG=1")         # the crash history in flash (device/crashlog.c, stacks.c)
     if CONF.get("debug_stats"):
         flags.append("-DFM1B_DBGSTATS=1")         # the debug stats in flash (device/dbgstats.c)
     if CONF.get("midi_stamp") and "FM1B_MIDI_STAMP" not in os.environ:
         flags.append("-DFM1B_MIDI_STAMP=1")       # MIDI in stamped where it lands (plat_midi_in_t24; unity.c)
-    for flag in ("FM1B_CDC", "FM1B_UAC", "FM1B_UAC_OUT", "FM1B_TRS", "FM1B_MIDI_STAMP"):
+    for flag in ("FM1B_CDC", "FM1B_UAC", "FM1B_UAC_OUT", "FM1B_TRS", "FM1B_MIDI_STAMP", "FM1B_ERASE_SLICED"):
         v = os.environ.get(flag)    # unset: fm1.toml's, the app's (app.h) or the platform's default (device/unity.c)
         if v in ("0", "1"):
             flags.append(f"-D{flag}={v}")
@@ -948,6 +1534,15 @@ def build_app():
     for key, macro in (("usb_manufacturer", "FELUCCA_USB_MANUFACTURER"), ("usb_product", "FELUCCA_USB_PRODUCT")):
         if CONF.get(key):
             flags.append(f'-D{macro}="{CONF[key]}{" SMK-37" if key == "usb_product" and BOARD == "smk37" else ""}"')
+    flags += usb_serial_flags()                   # a serial number from the chip's ID (device/plat_fm1.c)
+    note = usb_serial_note(CONF)                  # USB audio options without usb_serial: a text only, the flags as they were
+    if note:
+        print(note, file=sys.stderr)
+    if CONF.get("usb_name_fn"):                   # the product name asked of the app at run time (felucca-bsp chip/usb.c)
+        fn = CONF["usb_name_fn"]
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", fn):
+            raise SystemExit(f"build: usb_name_fn = {fn!r}: a C function name")
+        flags.append(f"-DFELUCCA_USB_NAME_FN={fn}")
     if VERSION:
         flags.append(f'-DAPP_VERSION="{VERSION}"')
     flags.append(f"-DFM1B_BUILD={build_id():#010x}u")   # (the crash history's records carry it: device/crashlog.c)
@@ -978,11 +1573,12 @@ def build_app():
         raise SystemExit(f"fm1.toml: unity_opt is \"s\" or \"z\", not {unity_opt!r}")
     flags = [f"-O{unity_opt}" if f == "-Os" else f for f in flags]
     ir = CONF.get("ir_pass")                      # the app's pass over the IR (see the top)
-    ir_out = ["-S", "-emit-llvm", "-Xclang", "-disable-llvm-optzns"] if ir else []
+    ir_out = ["-S", "-emit-llvm", "-Xclang", "-disable-llvm-optzns"] if ir else ["-c"]   # (IR: -S, so no -c: clang warns "-c unused")
     units = [("cc", "-c", BSP / "chip" / "crt0.S", "-o", OUT / "crt0.o"),
              ("cc", "-c", BSP / "chip" / "fm1_vec.S", "-o", OUT / "fm1_vec.o"),
              ("cc", "-c", BSP / "chip" / "fm1_isr.S", "-o", OUT / "fm1_isr.o"),
-             ("cc", *flags, *ir_out, "-c", SRC / "device" / "unity.c", "-o", OUT / ("unity.ll" if ir else "unity.o"))]
+             ("cc", *flags, *ir_out, SRC / "device" / "unity.c", "-o", OUT / ("unity.ll" if ir else "unity.o")),
+             ("cc", *flags, "-S", "-emit-llvm", store_probe(), "-o", OUT / "store_probe.ll")]
     objs = [OUT / "crt0.o", OUT / "fm1_vec.o", OUT / "fm1_isr.o", OUT / "unity.o"]
     if CPU2:                                      # the second core's entry and stacks
         units.append(("cc", *cpu2_stack_flags(), "-c", BSP / "chip" / "fm1_cpu1.S", "-o", OUT / "fm1_cpu1.o"))
@@ -998,12 +1594,15 @@ def build_app():
     for u in CONF.get("o2", []):
         for f in (sorted(APP.glob(u)) if any(ch in u for ch in "*?[") else [APP / u]):
             o = OUT / "o2" / ("_".join(f.relative_to(APP).with_suffix("").parts) + ".o")
-            units.append(("cc", *o2, *o2_more, *inc(f.parent), *ir_out, "-c", f, "-o", o.with_suffix(".ll") if ir else o))
+            units.append(("cc", *o2, *o2_more, *inc(f.parent), *ir_out, f, "-o", o.with_suffix(".ll") if ir else o))
             objs.append(o)
             o2_units.append((f, o))
     jieli = (BLE and not OWN) or WIFI             # JieLi's libraries linked (the shim, LTO)
     b_units, b_objs, b_libs = radio_units() if jieli else ([], [], [])
     tc_all(*units, *b_units)
+    errors = store_errors(*store_values((OUT / "store_probe.ll").read_text()))
+    if errors:                                    # (the store refuses those sectors at run time: st_erase -8)
+        raise SystemExit("build: app.h's store is not where the store may be:\n  " + "\n  ".join(errors))
     if ir:                                        # the pass, then each unit's code from its IR at its own level
         def ir_pass(src, dst, unit=None):
             r = subprocess.run([sys.executable, str(APP / ir), str(src), str(dst), *([unit] if unit else [])],
@@ -1033,6 +1632,16 @@ def build_app():
     if WIFI and BOARD != "fm1":
         raise SystemExit("build: wifi = true has no linker script for this board yet")
     ld = SRC / "device" / ("app_wifi.ld" if WIFI else "app_packed.ld" if ram_packed() else "app.ld")
+    if app_slot() != APP_SLOT:    # a bigger slot (app_end): the script with XIP that long
+        text = ld.read_text()
+        room = 0x10000 if "_app_xip_end" in text else 0   # (app.ld: the slot and 64 KB, the image before boot_pack packs it)
+        text, n = re.subn(r"(XIP\s*\(rx\)\s*:\s*ORIGIN = 0x02000120, LENGTH = )0x[0-9A-Fa-f]+",
+                          rf"\g<1>{app_slot() + room:#X}".replace("0X", "0x"), text)
+        if n != 1:
+            raise SystemExit(f"build: {ld.name}: no XIP line to give the slot")
+        text = text.replace("ORIGIN(XIP) + 0x8DFBC;", f"ORIGIN(XIP) + {app_slot():#x};")
+        ld = OUT / ld.name
+        ld.write_text(text)
     if not WIFI and stacks() != STACKS:          # (other stack sizes: the SRAM's end and the bands moved)
         ld = stack_script(ld)
     if BOARD != "fm1":                           # (the board's app slot: the SMK-37's is longer)
@@ -1048,6 +1657,8 @@ def build_app():
                                ("common/bin/objdump", "-t", elf),
                                ("common/bin/objdump", "-d", f"-mcpu={CPU}", elf),
                                ("common/bin/objdump", "-d", f"-mcpu={CPU}", "-j", ".ram_text", elf))
+    if OPEN:                                      # (JieLi's objdump's text, for the checks)
+        dis, rt = open_dis(dis, syms), open_dis(rt, syms)
     (OUT / (NAME + ".dis")).write_text(dis)
 
     def symv(name):
@@ -1281,8 +1892,8 @@ def check(img, syms, dis, rt):
             errors.append(f"--no-ble build links Bluetooth code: {bt}")
         else:
             notes.append("--no-ble: no Bluetooth code linked")
-    if len(img) > APP_SLOT:
-        errors.append(f"image {len(img)} B exceeds the app slot")
+    if len(img) > app_slot():
+        errors.append(f"image {len(img)} B exceeds the app slot ({app_slot()} B)")
     # the FPU is single precision; a soft-double routine in the image means a double crept in
     soft = sorted(set(re.findall(r"\s(__(?:add|sub|mul|div|neg|cmp|eq|ne|lt|le|gt|ge|un|extendsf|truncdf|fixdf|fixunsdf|floatsidf|floatunsidf|floatdidf)\w*df\w*)$", syms, re.M)))
     if soft and jieli:
@@ -1306,6 +1917,25 @@ def check(img, syms, dis, rt):
     elif cr_ways:
         notes.append(f"cache RAM: {cr_ways} data-cache ways ({cr_ways * 4096} B), {cr_used} B of objects in .cache_ram, "
                      f"{cr_ways * 4096 - cr_used} B for the app (plat_cache_ram, after its test at the start)")
+    if WIFI_OWN:                    # the own Wi-Fi stack: nothing of JieLi's WiFi, the frame DMA's buffers below 0x01C20000
+        jl = [n for n in ("wifi_on", "wifi_enter_sta_mode", "lwip_init", "wpa_supplicant_init", "wl_wifi_sta_init")
+              if re.search(r"\s" + n + r"$", syms, re.M)]
+        if jl:
+            errors.append(f"wifi_stack = own links JieLi's WiFi code: {jl}")
+        def sym_size(name):         # (objdump -t: ... SECTION<TAB>SIZE NAME)
+            mm = re.search(r"^[0-9a-f]+ .*\s([0-9a-f]{8})\s+" + name + r"$", syms, re.M)
+            return int(mm.group(1), 16) if mm else 0
+        # each buffer whole in main RAM below the frame DMA's top (either compiler may move them: the 10-28 fix, TX in
+        # main RAM, not the pool), and in .bss / .data, never the pool's section
+        bad = [n for n in ("wifi_txb", "wifi_rxb") if not 0x01C00000 <= sym(n) or not sym_size(n) or
+               sym(n) + sym_size(n) > 0x01C20000 or
+               not re.search(r"^[0-9a-f]+ .*\s\.(bss|data)\s+[0-9a-f]{8}\s+" + n + r"$", syms, re.M)]
+        if bad:
+            errors.append(f"the Wi-Fi frame DMA's buffers must sit below 0x01C20000 (main RAM): {bad} at "
+                          f"{', '.join(hex(sym(n)) for n in bad)}")
+        else:
+            notes.append("own WiFi stack: nothing of JieLi's linked, the frame DMA's buffers at "
+                         f"{sym('wifi_txb'):#x} / {sym('wifi_rxb'):#x} (below 0x01C20000)" + (", Ableton Link (GPL-3.0-only)" if LINK else ""))
     if os.environ.get("FM1B_POOL_SPARE", "").isdigit():   # an app's own build for itself (a demo build with mirror)
         spare = int(os.environ["FM1B_POOL_SPARE"])
     if "SRAM" in LAYOUT:                          # device/app_packed.ld: one packed region, one budget
@@ -1316,14 +1946,14 @@ def check(img, syms, dis, rt):
         if size - used < spare:                   # keep some of the SRAM spare
             errors.append(f"SRAM headroom {size - used} B < {spare} B")
         if BOOT_PACKED:                           # the boot decoder runs from the flash alone (tools/boot_pack.py)
-            errors += boot_pack.check_decoder(syms, dis, APP_XIP, APP_XIP + APP_SLOT)
+            errors += boot_pack.check_decoder(syms, dis, APP_XIP, APP_XIP + app_slot())
             notes.append(f"boot_pack: .ram_text + .data {BOOT_PACKED[0]} B stored as {BOOT_PACKED[1]} B (LZMA, unpacked at boot)")
         return errors, notes
     (_, rt_max), (_, ram), (_, pool_max) = LAYOUT["RAMTEXT"], LAYOUT["RAM"], LAYOUT["POOL"]   # (app.ld, app_wifi.ld)
     notes.append(f"image {len(img)} B; RAM code .ram_text {rt} B of {rt_max}; RAM .data+.bss {bss} B of {ram}; "
                  f"pool {pool} B of {pool_max}")
     if BOOT_PACKED:                               # the boot decoder runs from the flash alone (tools/boot_pack.py)
-        errors += boot_pack.check_decoder(syms, dis, APP_XIP, APP_XIP + APP_SLOT)
+        errors += boot_pack.check_decoder(syms, dis, APP_XIP, APP_XIP + app_slot())
         notes.append(f"boot_pack: .ram_text + .data {BOOT_PACKED[0]} B stored as {BOOT_PACKED[1]} B (LZMA, unpacked at boot)")
     if bss > ram:
         errors.append("RAM region overflow")
@@ -1365,6 +1995,7 @@ def mmio_check():
     errors = []
     skip = CONF.get("mmio_skip", [])
     files = [*(SRC / "device").glob("*.[ch]"), *(SRC / "include").glob("*.h"), *(SRC / "lib").glob("*.[ch]"),
+             *((SRC / "wifi").glob("*.[ch]") if WIFI_OWN else []), *((SRC / "link").glob("*.[ch]") if LINK else []),
              *[f for f in APP.rglob("*.[ch]") if "build" not in f.relative_to(APP).parts
                and not any(str(f.relative_to(APP)).startswith(v) for v in CONF.get("vendored", []))]]
     for f in sorted(files):
@@ -1391,7 +2022,8 @@ def o2_files():
 def o2_objects(cc, base_flags, out):
     """the o2 units compiled apart (each with its own flags: o2_cflags, o2_include, its directory) for the host or the
     browser; their objects"""
-    extra = [*CONF.get("o2_cflags", []), *[a for h in CONF.get("o2_include", []) for a in ("-include", str(APP / h))]]
+    extra = [*CONF.get("o2_cflags", []), *[a for h in CONF.get("o2_include", []) for a in ("-include", str(APP / h))],
+             *slot_flags()]
     out.mkdir(parents=True, exist_ok=True)
     jobs = [(f, out / ("_".join(f.relative_to(APP).with_suffix("").parts) + ".o")) for f in o2_files()]
 
@@ -1441,17 +2073,110 @@ def build_id():
     return int.from_bytes(h.digest()[:4], "little")
 
 
+APP_END = 0x93000                   # the normal app area's end (felucca-bsp's FL_APP_END)
+
+
+def app_end():
+    """the app area's end: fm1.toml app_end, or FM1B_APP_END in the environment; None when neither sets it (0x93000)"""
+    v = os.environ.get("FM1B_APP_END") or CONF.get("app_end")
+    if v in (None, ""):
+        if CONF.get("app_clear_end") is not None:
+            raise SystemExit("fm1.toml app_clear_end needs app_end (it is what an install of this app's bigger slot "
+                             "erases above it)")
+        return None
+    end = int(v, 0) if isinstance(v, str) else int(v)
+    if end % 0x1000 or not APP_END <= end <= 0xE0000:
+        raise SystemExit(f"app_end {end:#x}: a 4 KiB boundary from {APP_END:#x} up to 0xe0000")
+    clear = CONF.get("app_clear_end")
+    if clear is not None and (clear % 0x1000 or not end < clear <= 0xE0000):
+        raise SystemExit(f"app_clear_end {clear:#x}: a 4 KiB boundary above app_end ({end:#x}), up to 0xe0000")
+    return end
+
+
+def app_steps():
+    """fm1.toml app_steps: [[end, step, R], ...] every app end the app may have been installed with (its own builds and
+    others' of the same app), each its step (a number the app chooses) and R (the top of what that step keeps elsewhere
+    than the first, normal, step); [] without. app_end must be one of the ends; app_clear_top (no switch clears past
+    it) goes with it"""
+    steps = CONF.get("app_steps") or []
+    if not steps:
+        return []
+    if app_end() is None:
+        raise SystemExit("fm1.toml app_steps needs app_end (the steps are what an install of this app's slot compares)")
+    out = []
+    for row in steps:
+        if len(row) != 3:
+            raise SystemExit(f"app_steps: {row}: [end, step, R]")
+        end, step, reloc = (int(v, 0) if isinstance(v, str) else int(v) for v in row)
+        if end % 0x1000 or reloc % 0x1000 or not APP_END <= end <= reloc <= 0xE0000:
+            raise SystemExit(f"app_steps: [{end:#x}, {step}, {reloc:#x}]: 4 KiB boundaries, {APP_END:#x} <= end <= R <= 0xe0000")
+        out.append((end, step, reloc))
+    if len({e for e, _, _ in out}) != len(out):
+        raise SystemExit("app_steps: one end twice")
+    top = CONF.get("app_clear_top")
+    if top is None or top % 0x1000 or not max(r for _, _, r in out) <= top <= 0xE0000:
+        raise SystemExit("app_steps needs app_clear_top: a 4 KiB boundary at or above every step's R, up to 0xe0000")
+    if app_end() not in {e for e, _, _ in out}:
+        raise SystemExit(f"app_end {app_end():#x} is none of app_steps' ends")
+    return out
+
+
+def ldr_step_flags():
+    """the update loader's steps (felucca-bsp ldr_core.c LDR_STEPS): the app's one switch rule for every pair"""
+    steps = app_steps()
+    if not steps:
+        return []
+    end = app_end()
+    step, reloc = next((s, r) for e, s, r in steps if e == end)
+    lst = " ".join(f"X({e:#x}u,{s},{r:#x}u)" for e, s, r in steps)
+    return [f"-DLDR_STEPS(X)={lst}", f"-DLDR_STEP={step}", f"-DLDR_RELOC_HI={reloc:#x}u",
+            f"-DLDR_CLEAR_TOP={CONF['app_clear_top']:#x}u"]
+
+
+def app_slot():
+    """app.bin's room: the app area less its head and tail (fm1pkg_make.py); a board's own (the SMK-37's: APP_SLOT)"""
+    if BOARD != "fm1":
+        return APP_SLOT
+    return fm1pkg_make.app_slot(app_end() or APP_END)
+
+
+def slot_flags():
+    """the app area's end for every unit (plat.h PLAT_DATA_LO, felucca-bsp's FL_APP_END): only when an app sets it"""
+    end = app_end()
+    return [f"-DFM1B_APP_END={end:#x}u", f"-DFL_APP_END={end:#x}u"] if end and end != APP_END else []
+
+
+OPT_ON = ("lcd_panel",)   # the optional parts on unless fm1.toml says false (lcd_panel on the FM-1 only: the SMK-37
+                          # keeps the bare init it was checked with until its panel is known to want M-VAVE's FM-1 setup)
+
+
 def opt_flags():
     """the optional parts an fm1.toml turns on that need no SDK: the same on the device, the host and the web"""
-    flags = [f"-D{flag}=1" for key, flag in (("mirror", "FM1B_MIRROR"), ("backup", "FM1B_BACKUP"), ("cpu2", "FM1B_CPU2"), ("usb_host", "FM1B_USB_HOST"), ("msc", "FM1B_MSC"),
+    flags = [f"-D{flag}=1" for key, flag in (("mirror", "FM1B_MIRROR"), ("backup", "FM1B_BACKUP"), ("cpu2", "FM1B_CPU2"), ("usb_host", "FM1B_USB_HOST"), ("msc", "FM1B_MSC"), ("sd", "FM1B_SD"),
                                            ("resources", "FM1B_RES"), ("lcd_panel", "FM1B_LCD_PANEL"), ("xdata2", "FM1B_XDATA2"),
-                                           ("headphones", "FM1B_HEADPHONES"))
-            if (CONF.get(key) and os.environ.get(flag) != "0") or os.environ.get(flag) == "1"]   # (FM1B_MIRROR=1: a build with it, fm1.toml as it is; FM1B_BACKUP=0: without)
+                                           ("headphones", "FM1B_HEADPHONES"), ("companion", "FM1B_COMPANION"))
+            if (CONF.get(key, key in OPT_ON and not (key == "lcd_panel" and BOARD == "smk37")) and os.environ.get(flag) != "0") or os.environ.get(flag) == "1"]   # (FM1B_MIRROR=1: a build with it, fm1.toml as it is; FM1B_BACKUP=0: without)
     if cache_ram_ways():
         flags.append(f"-DFM1B_CACHE_RAM={cache_ram_ways()}")   # (the host and the web: plat_cache_ram's stand-in)
+    ahead = int(CONF.get("sd_read_ahead", 0))
+    if CONF.get("sd") and ahead:
+        if not 2 <= ahead <= 64:
+            raise SystemExit("fm1.toml sd_read_ahead: 2 to 64 blocks (0: none)")
+        flags.append(f"-DFM1B_SD_AHEAD={ahead}")
+    if CONF.get("sd") and CONF.get("sd_clock_fine"):
+        flags.append("-DFM1B_SD_FINE=1")
+    if CONF.get("sd") and CONF.get("sd_sck_hd"):
+        flags.append("-DFM1_SD_SCK_HD=1")
+    if CONF.get("lcd_slow_newer"):
+        flags.append("-DFM1B_LCD_SLOW_NEWER=1")   # (lcd.c LCD_BAUD_NEWER 4: 12 MHz on a newer FM-1, with lcd_panel)
     if usb_audio_channels() > 2:
         flags.append(f"-DFM1B_UAC_CH={usb_audio_channels()}")  # (the host and the web: plat_usb_ch's stand-in)
-    return flags
+    if "-DFM1B_COMPANION=1" in flags and PRODUCT:
+        flags.append(f'-DFELUCCA_ID="{PRODUCT}"')   # (the capability query's identity in the simulator and the browser too:
+                                                 # the device's build passes it anyway: the same define twice)
+    if "-DFM1B_COMPANION=1" in flags and "-DFM1B_BACKUP=1" in flags:
+        flags.append(f'-DFM1B_BACKUP_EXT="{CONF.get("backup_ext", "bak")}"')   # (the capability query tells the backup's extension)
+    return flags + slot_flags()
 
 
 INPUT_HZ = (10000, 5000, 2000, 1000)
@@ -1463,6 +2188,8 @@ def input_hz():
     if isinstance(hz, bool) or not isinstance(hz, int) or hz not in INPUT_HZ:
         raise SystemExit(f"fm1.toml input_hz {hz!r}: 10000, 5000, 2000 or 1000 (a whole number of the input's ticks "
                          "in the app's 1 ms tick)")
+    if hz != 10000 and BOARD == "smk37":
+        raise SystemExit(f"fm1.toml input_hz {hz}: the SMK-37's scan is timed for 10000 (felucca-bsp boards/smk37)")
     return hz
 
 
@@ -1509,8 +2236,11 @@ def build_host():
     inc_dirs = [f"-I{d}" for d in (SRC / "device", SRC / "include", SRC / "lib", APP, GEN, *(APP / d for d in CONF.get("include", [])))]
     o2_objs = o2_objects(os.environ.get("CC", "cc"), ["-O2", "-ffp-contract=off", "-std=c99", "-w", "-DPLAT_HOST", *opt_flags(), *board_flags(), *inc_dirs],
                          out / "o2")
+    uac = [*usb_audio_flags(), *(f"-D{f}={os.environ[f]}" for f in ("FM1B_UAC", "FM1B_UAC_OUT") if os.environ.get(f) in ("0", "1"))]
     cmd = [os.environ.get("CC", "cc"), "-O2", "-ffp-contract=off", "-std=c99", "-Wall", "-Wextra",
            "-Wno-unused-function", "-Wno-unused-parameter", "-DPLAT_HOST", *opt_flags(), *board_flags(), f"-DFM1B_BUILD={build_id():#010x}u", *["-DFM1B_BLE=1"] * BLE, *["-DFM1B_BLE_CENTRAL=1"] * (BLE and bool(CONF.get("ble_central"))), *["-DFM1B_BT_AUDIO=1"] * bta_sim(), *(bta_mem_flags() if bta_sim() else []), *["-DFM1B_WIFI=1"] * WIFI,
+           *wifi_own_flags(host=True),
+           *uac,
            *(f'-DAPP_VERSION="{VERSION}"',) * bool(VERSION),   # (its screenshots carry the version, as the device's)
            *(f"-I{d}" for d in (SRC / "device", SRC / "include", SRC / "lib", APP, GEN, *(APP / d for d in CONF.get("include", [])))),
            "-o", str(exe), str(SRC / "host" / "plat_host.c"), *o2_objs, "-lm"]
@@ -1548,7 +2278,8 @@ def emu_parts():
     else:
         asked = list(CONF.get("emu", []))
         if emu_takes_parts():
-            asked = EMU_DEFAULT + asked
+            asked = EMU_DEFAULT + ["port"] * bool(CONF.get("companion")) + asked   # (the companion page reaches the
+                                                                                  # emulator through its port part)
         else:
             print(f"emu      not on: {' '.join(EMU_DEFAULT)} (the app's own page or worklet, APP_DIR/web/emu, takes no "
                   "parts: its page loads no app_worklet.js, or its worklet calls no fm1App)")
@@ -1640,7 +2371,7 @@ def build_web():
                            emu / "web")
     parts = emu_parts()
     cmd = ["emcc", "-O2", "-ffp-contract=off", "-std=gnu99", "-Wall", "-Wno-unused-function", "-Wno-unused-parameter",
-           "-Wno-unused-variable", "-DPLAT_HOST", "-DPLAT_WEB", *opt_flags(), *board_flags(), *(f"-DFM1B_EMU_{p.upper()}=1" for p in parts), *["-DFM1B_BLE=1"] * BLE, *["-DFM1B_BLE_CENTRAL=1"] * (BLE and bool(CONF.get("ble_central"))), *["-DFM1B_BT_AUDIO=1"] * bta_sim(), *(bta_mem_flags() if bta_sim() else []), *["-DFM1B_WIFI=1"] * WIFI, *(f'-DAPP_VERSION="{VERSION}"',) * bool(VERSION),
+           "-Wno-unused-variable", "-DPLAT_HOST", "-DPLAT_WEB", *opt_flags(), *board_flags(), *(f"-DFM1B_EMU_{p.upper()}=1" for p in parts), *["-DFM1B_BLE=1"] * BLE, *["-DFM1B_BLE_CENTRAL=1"] * (BLE and bool(CONF.get("ble_central"))), *["-DFM1B_BT_AUDIO=1"] * bta_sim(), *(bta_mem_flags() if bta_sim() else []), *["-DFM1B_WIFI=1"] * WIFI, *wifi_own_flags(host=True), *(f'-DAPP_VERSION="{VERSION}"',) * bool(VERSION),
            *(f"-I{d}" for d in (SRC / "host", SRC / "device", SRC / "include", SRC / "lib", APP, GEN, *(APP / d for d in CONF.get("include", [])))),
            *wf, "--no-entry", "-sSTANDALONE_WASM", "-sSTACK_SIZE=1048576", "-sINITIAL_MEMORY=33554432", "-sFILESYSTEM=0",
            "-o", str(emu / "app.wasm"), str(SRC / "web" / "emu" / "emu_web.c"), *o2_objs,
@@ -1659,9 +2390,17 @@ def build_web():
     (emu / "index.html").write_text(page)
     shutil.copy(web["worklet.js"], emu / "worklet.js")
     emu_parts_out(emu, parts)
+    if re.search(r"^\s*#define\s+APP_MIRROR_STATE\b", (APP / "app.h").read_text(), re.M):
+        # the live mirror (device/mirror.c's events mode): this build of the app, fed by an FM-1's events
+        live = (SRC / "web" / "emu" / "live.html").read_text().replace("{{NAME}}", CONF.get("name", NAME))
+        (emu / "live.html").write_text(live)
+        shutil.copy(SRC / "web" / "fm1ports.js", emu / "fm1ports.js")
+    shutil.copytree(SRC / "web" / "fonts", emu.parent / "fonts", dirs_exist_ok=True)   # the pages' fonts (../fonts/fonts.css), no outside host
     # next to fm1-base, or next to the app's repository (fm1-base a submodule in it)
     found = [p / "fm1-reader" / "web" for base in (SRC.parent, APP.parent.parent) for p in (base, base / "fm1-parent")
              if (p / "fm1-reader" / "web").is_dir()]
+    found += [p for p in (SRC / ".toolchain" / "fm1-reader" / "web", APP.parent.parent / ".toolchain" / "fm1-reader" / "web")
+              if p.is_dir()]                                   # the pinned one (tools/setup_toolchain.sh)
     reader = Path(os.environ.get("FM1_READER", found[0] if found else SRC.parent / "fm1-reader" / "web"))
     if (reader / "words.js").exists() and (reader / "espeak" / "espeak.wasm").exists():
         (emu / "reader" / "espeak").mkdir(parents=True, exist_ok=True)
@@ -1786,7 +2525,7 @@ def build_rfm1():
 
 
 def main():
-    global PRODUCT, VERSION, RELEASE, APP, OUT, GEN, LDR, ROOT, CONF, NAME, BLE, OWN, WIFI, CPU2, STEM, BOARD, MODEL, APP_SLOT
+    global PRODUCT, VERSION, RELEASE, APP, OUT, GEN, LDR, ROOT, CONF, NAME, BLE, OWN, WIFI, WIFI_OWN, LINK, WIFI_AP, CPU2, STEM, OPEN, BOARD, MODEL, APP_SLOT
     ap = argparse.ArgumentParser()
     ap.add_argument("app", type=Path, help="the app's directory (with fm1.toml)")
     ap.add_argument("--release", metavar="X.Y[.Z]", help="release build: identity id_prefix + XXYYZZ, version string X.Y[.Z]")
@@ -1798,15 +2537,49 @@ def main():
     a = ap.parse_args()
     APP = a.app.resolve()
     CONF = read_conf(APP / "fm1.toml")
+    if CONF.get("conf_gen"):                      # the app's script (cwd APP_DIR) prints fm1.toml lines over the file's own
+        c = CONF["conf_gen"].split()
+        r = subprocess.run([sys.executable, str(APP / c[0]), *c[1:]], cwd=APP, capture_output=True, text=True)
+        if r.returncode:
+            sys.stderr.write(r.stderr)
+            raise SystemExit(f"build: conf_gen {c[0]} failed")
+        CONF.update(parse_conf(r.stdout, c[0]))
     BOARD = os.environ.get("FM1B_BOARD") or CONF.get("board", "fm1")
-    CONF = board_conf(CONF, BOARD)               # (an SMK-37 build: its KEY_smk37 over KEY)
+    CONF = board_conf(CONF, BOARD)               # (an SMK-37 build: its KEY_smk37 over KEY, conf_gen's too)
     NAME = CONF.get("name", APP.name).lower()
     BLE = bool(CONF.get("ble")) and not a.no_ble
     OWN = BLE and CONF.get("ble_stack", "jieli") == "own"
     if CONF.get("ble_stack", "jieli") not in ("jieli", "own"):
         raise SystemExit(f"fm1.toml ble_stack {CONF['ble_stack']!r}: \"jieli\" or \"own\"")
     WIFI = bool(CONF.get("wifi"))
+    if CONF.get("wifi_stack", "jieli") not in ("jieli", "own"):
+        raise SystemExit(f"fm1.toml wifi_stack {CONF['wifi_stack']!r}: \"jieli\" or \"own\"")
+    WIFI_OWN = WIFI and CONF.get("wifi_stack", "jieli") == "own"
+    if WIFI_OWN:
+        WIFI = False                              # (WIFI: JieLi's libraries and lwIP; none of them here)
+        if not OWN and not a.no_ble:
+            raise SystemExit("fm1.toml wifi_stack = \"own\": with ble = true and ble_stack = \"own\" (the Wi-Fi side "
+                             "is the radio the own Bluetooth stack starts)")
+        if a.no_ble:
+            raise SystemExit("wifi_stack = \"own\" needs the own Bluetooth stack's radio: not with --no-ble")
+        if CONF.get("net"):
+            raise SystemExit("fm1.toml net: lwIP's sockets, not with wifi_stack = \"own\" (plat_net_udp_* instead)")
+    for key in ("link", "wifi_ap", "wifi_jank", "usb_net"):
+        if CONF.get(key) and not WIFI_OWN:
+            raise SystemExit(f"fm1.toml {key} = true: with wifi = true and wifi_stack = \"own\"")
+    LINK = WIFI_OWN and bool(CONF.get("link"))
+    WIFI_AP = WIFI_OWN and bool(CONF.get("wifi_ap"))
+    if LINK and CONF.get("licence") not in ("GPL-3.0-only", "GPL-3.0-or-later"):
+        raise SystemExit("fm1.toml link = true: Ableton Link (link/) is GPL-3.0-only, so the firmware as a whole is: "
+                         "say licence = \"GPL-3.0-only\" (or \"GPL-3.0-or-later\") in fm1.toml (LICENSING.md)")
     CPU2 = (bool(CONF.get("cpu2")) and os.environ.get("FM1B_CPU2") != "0") or os.environ.get("FM1B_CPU2") == "1"
+    chain = os.environ.get("FM1B_TOOLCHAIN") or CONF.get("toolchain", "jieli")
+    if chain not in ("jieli", "open"):
+        raise SystemExit(f'build: toolchain {chain!r} (FM1B_TOOLCHAIN or fm1.toml toolchain): "jieli" or "open"')
+    OPEN = chain == "open"
+    if OPEN and ((BLE and not OWN) or WIFI):
+        raise SystemExit("build: the open toolchain with JieLi's Bluetooth or WiFi libraries is not wired in yet (their "
+                         "trim needs llvm-link -override): ble_stack = \"own\", or JieLi's toolchain")
     if BLE and WIFI:
         raise SystemExit("fm1.toml: ble and wifi together are not supported yet (one radio a build; --no-ble for WiFi)")
     MODEL = os.environ.get("FM1B_MODEL") or CONF.get("model")
@@ -1821,9 +2594,11 @@ def main():
     if BOARD == "smk37" and CONF.get("input_hz", 10000) != 10000:
         raise SystemExit("fm1.toml input_hz: 10000 only on the SMK-37 (felucca-bsp boards/smk37/fm1_input.h counts its "
                          "velocity and debounce in 100 us ticks, and its jack's MIDI OUT sends a byte a tick)")
-    if BOARD == "smk37" and CONF.get("resources"):
-        raise SystemExit("fm1.toml resources: the FM-1 only (the SMK-37's update loader has no resource region: its "
-                         "store is above BTIF, felucca-bsp loader/ldr_smk37.h)")
+    if BOARD == "smk37" and (os.environ.get("FM1B_APP_END") or CONF.get("app_end") or CONF.get("resources") or
+                             CONF.get("extras")):
+        raise SystemExit("fm1.toml app_end / resources / extras: the FM-1's flash layout; the SMK-37's app area and data "
+                         "area are the board's (not there yet; its update loader has no resource region: its store is "
+                         "above BTIF, felucca-bsp loader/ldr_smk37.h)")
     APP_SLOT = fm1pkg_make.BOARDS[BOARD]["app_slot"]
     STEM = NAME + board_suffix() + ("-usb" if CONF.get("ble") and not BLE else "")
     OUT = APP / "build"
@@ -1856,7 +2631,7 @@ def main():
     touch = touch_app()
     input_hz()                                     # (refuses another rate early, on every build)
     words = firmware_json.words_published(APP / CONF.get("words", "words.tsv"))
-    have = firmware_json.parts(CONF, BLE, OWN, WIFI, CPU2, touch, words)
+    have = firmware_json.parts(CONF, BLE, OWN, WIFI or WIFI_OWN, CPU2, touch, words)   # WiFi: either stack
     models, flash = board_hardware()
     fw_json = firmware_json.dumps(firmware_json.make(CONF, NAME, firmware_json.display_name(CONF, APP), have,
                                                      flash=flash, app_dir=APP, models=models))
@@ -1870,11 +2645,14 @@ def main():
         if hashlib.sha256(fm1pkg_make.sdk_file(rel)).hexdigest() != sha:
             print(f"warning: SDK {rel} differs from AC79NN_SDK_V1.2.1; the package will not match the reference")
     OUT.mkdir(parents=True, exist_ok=True)
+    for f in (name, Path(name).stem + "-res.bin"):   # a failed build leaves no older package to be installed
+        (OUT / f).unlink(missing_ok=True)
     with ThreadPoolExecutor(2) as ex:
         gen, ldr = ex.submit(generate), ex.submit(build_loader)
         gen.result()
         ota = ldr.result()
     img, syms, dis, rt = build_app()
+    write_sizes(img, syms)
     errors, notes = check(img, syms, dis, rt)
     hal_err = mmio_check()
     errors += hal_err
@@ -1887,17 +2665,35 @@ def main():
     if errors:
         raise SystemExit("build: checks failed")
     parts = [(label, have[f]) for f, label in firmware_json.FEATURES]
+    parts += [("WiFi (own stack)", WIFI_OWN), ("Ableton Link (GPL-3.0-only)", LINK), ("WiFi access point (MODE AP)", WIFI_AP),
+              ("WiFi MODE JANK (open, no keys)", WIFI_OWN and bool(CONF.get("wifi_jank")))]
     print("parts    " + ", ".join(n for n, x in parts if x) + "  (not built in: " +
           (", ".join(n for n, x in parts if not x) or "none") + ")")
     region = res_file(res_payload()) if CONF.get("resources") else None
-    pkg = fm1pkg_make.ufw(fm1pkg_make.flash_image(img, fm1pkg_make.KEY, BOARD), ota, PRODUCT, region,
-                          res_base() if region else 0)
+    extras = []
+    for fa in CONF.get("extras", []):
+        f, _, at = fa.rpartition("@")
+        if not f:
+            raise SystemExit(f"build: fm1.toml extras {fa!r}: \"FILE@ADDR\"")
+        at = int(at, 0)
+        x = APP / f.replace("{gen}", str(GEN))
+        if not x.is_file():
+            raise SystemExit(f"build: fm1.toml extras {f!r}: no such file ({x})")
+        if at < (app_end() or APP_END):
+            raise SystemExit(f"build: fm1.toml extras {f!r} at {at:#x}: inside the app area (it ends at "
+                             f"{app_end() or APP_END:#x})")
+        if x.stat().st_size:                  # (an empty one: this build has none there)
+            extras.append((x.read_bytes(), at))
+    pkg = fm1pkg_make.ufw(fm1pkg_make.flash_image(img, fm1pkg_make.KEY, app_end() or APP_END, BOARD), ota, PRODUCT, region,
+                          res_base() if region else 0, extras)
     (OUT / name).write_bytes(pkg)
     print(f"app      {OUT / (NAME + '.bin')}  {len(img)} B")
     if region:                                # in the package (the loader writes it after the app) and beside it, for
         res = OUT / (Path(name).stem + "-res.bin")   # the host's own write (fm1_resources.py, the installer page)
         res.write_bytes(region)
         print(f"res      {res}  {len(region)} B at {res_base():#x} (in the package: the loader writes it after the app)")
+    for d, at in extras:
+        print(f"extra    {len(d)} B at {at:#x} (in the package: the loader writes it after the app)")
     print(f"loader   {LDR / 'ota.bin'}  {len(ota)} B")
     print(f"package  {OUT / name}  {len(pkg)} B, identity {PRODUCT}" + (f", board {BOARD} ({SMK_MODELS[MODEL][1]})" if BOARD == "smk37" else ""))
     print(f"build    {build_id():08X}  (FM1B_BUILD: the build a crash record names, fm1_remote.py crashes)")

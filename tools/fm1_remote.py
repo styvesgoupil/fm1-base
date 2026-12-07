@@ -9,7 +9,9 @@ or by a program (an agent). Needs mido with python-rtmidi.
   or by its answer to the screen reader's HELLO (tools/fm1ports.py), whatever its port is called:
     press BTN | release BTN | tap BTN       a button (FX SEL ENV LFO EDIT GLO HOME SAVE ARP SEQ PLAY REC OCT- OCT+)
     key K down | key K up | tapkey K        a key, 0..26 (0 = F3), as pressed (no velocity reading)
-    turn ENC N                              an encoder, N detents (SELECT ALGO PRESET K1 K2 K3 K4)
+    turn ENC N                              an encoder, N detents (SELECT ALGO PRESET K1 K2 K3 K4; on an SMK-37
+                                            with app_smk_8enc K1..K8, SELECT ALGO PRESET being K6 K7 K8: the
+                                            firmware is asked its layout, enc_role)
     master N | master pot                   MASTER at 0..4096, or the pot's own again
     wait MS                                 let it run (with listen: print what it says meanwhile)
     listen                                  a screen reader starts listening: every message it says is printed
@@ -30,7 +32,15 @@ or by a program (an agent). Needs mido with python-rtmidi.
     release-all                             every button and key up, MASTER the pot's own
     wifi on | wifi off | wifi scan          WiFi (a firmware with wifi = true): on, off, look for networks
     wifi status | wifi found | wifi saved   its state, network, address and signal; the networks the scan found;
-                                            the networks kept
+                                            the networks kept. The own stack, joined: a second status line,
+                                            "q RSSI dBm RATEk tx N retried N lost N rxover N in Ss": the link over
+                                            the last S seconds (10 at most); the first status starts the measuring,
+                                            so ask again 10 s later ("wifi status wait 11000 wifi status"); a third,
+                                            "tune a:on b:on c:on f:on | cal 187 in | filt sta | agc 51 | 2000k falls 0":
+                                            the tuning's switches and what each does now
+    wifi tune abcf | wifi tune none         the own stack's tuning (kept): a the stored calibration, b the RX filter,
+                                            c the AGC, f 2 Mb/s data, g MODE AP's group frames once (the group key);
+                                            the letters given on, the rest off
     wifi join SSID [PASSWORD]               join a network (kept once joined); no password: a kept one's, or none
     wifi forget N                           forget the network kept at N (0 = the most recent)
     bta on | bta off | bta scan             Bluetooth audio (ble_stack = "own" with bt_audio = true): on, off, look
@@ -73,9 +83,35 @@ import time
 import fm1ports
 
 BTN = ["FX", "SEL", "ENV", "LFO", "EDIT", "GLO", "HOME", "SAVE", "ARP", "SEQ", "PLAY", "REC", "OCT-", "OCT+"]
-ENC = ["SELECT", "ALGO", "PRESET", "K1", "K2", "K3", "K4"]
+ENC = ["SELECT", "ALGO", "PRESET", "K1", "K2", "K3", "K4"]          # the FM-1's roles, EN_* (include/plat.h)
+ENC8 = ["K1", "K2", "K3", "K4", "K5", "K6", "K7", "K8"]               # an SMK-37 with APP_SMK_8ENC: EN_K1..EN_K8
+ENC8_ALIAS = {"SELECT": "K6", "ALGO": "K7", "PRESET": "K8"}           # (plat.h: EN_SELECT EN_K6 ...)
+
+
+def enc_role(name: str, ne: int) -> int:
+    """an encoder's name -> its role number (EN_*) on a firmware with NE encoders (main_fm1.c remote_frame op 5: 7 the
+    FM-1's layout, 8 an SMK-37 with app_smk_8enc, where K1 is role 0)"""
+    n = name.upper()
+    if ne == 8:
+        n = ENC8_ALIAS.get(n, n)
+        if n in ENC8:
+            return ENC8.index(n)
+        raise SystemExit(f"turn {name!r}: this firmware has K1..K8 (SELECT ALGO PRESET are K6 K7 K8)")
+    if n in ENC:
+        return ENC.index(n)
+    raise SystemExit(f"turn {name!r}: this firmware has SELECT ALGO PRESET K1..K4")
 LC, LG, LW, SR = [0x7D, 0x4C, 0x43], [0x7D, 0x4C, 0x47], [0x7D, 0x4C, 0x57], [0x7D, 0x53, 0x52]
-WIFI_OP = {"on": 1, "off": 2, "scan": 3, "status": 4, "saved": 5, "forget": 6, "join": 7, "found": 8}
+WIFI_OP = {"on": 1, "off": 2, "scan": 3, "status": 4, "saved": 5, "forget": 6, "join": 7, "found": 8, "tune": 9}
+
+
+def tune_mask(arg: str) -> int:
+    """'wifi tune' letters -> the switches' mask (device/main_fm1.c wifi_frame op 9): a 1, b 2, c 4, f 8, g 16; 'none' 0"""
+    if arg == "none":
+        return 0
+    bits = {"a": 1, "b": 2, "c": 4, "f": 8, "g": 16}
+    if not arg or any(ch not in bits for ch in arg):
+        raise SystemExit(f"wifi tune {arg!r}: letters of abcfg (each on, the rest off), or none")
+    return sum(bits[ch] for ch in set(arg))
 LA = [0x7D, 0x4C, 0x41]                    # Bluetooth audio (device/bt_own_audio.c bta_frame)
 BTA_OP = {"on": 1, "off": 2, "scan": 3, "status": 4, "found": 5, "pick": 6, "connect": 7, "known": 8, "hangup": 9,
           "forget": 10}
@@ -256,6 +292,7 @@ class FM1:
         except LookupError as e:
             raise SystemExit(f"fm1_remote: {e}")
         self.btn = self.keys = 0
+        self.ne = None                                # the encoders' layout, asked at the first turn
         self.listening = False
         self.elf = ElfSymbols(elf) if elf else None
 
@@ -272,6 +309,14 @@ class FM1:
                         return got
             time.sleep(0.01)
         return got
+
+    def enc_count(self):
+        """NE, the firmware's encoders (remote_frame op 5); no answer (a firmware before it): the FM-1's 7"""
+        if self.ne is None:
+            self.sysex(LC + [5])
+            got = self.frames(LC, 0.5, until=lambda f: len(f) >= 2 and f[0] == 5)
+            self.ne = got[-1][1] if got and len(got[-1]) >= 2 and got[-1][0] == 5 else 7
+        return self.ne
 
     def buttons(self):
         self.sysex(LC + [1, self.btn & 0x7F, (self.btn >> 7) & 0x7F])
@@ -313,10 +358,10 @@ class FM1:
                 time.sleep(0.03)
                 i += 2
             elif c == "turn":
-                n = int(b)
+                n, role = int(b), enc_role(a, self.enc_count())
                 while n:
                     step = max(-63, min(63, n))
-                    self.sysex(LC + [3, ENC.index(a.upper()), 64 + step])
+                    self.sysex(LC + [3, role, 64 + step])
                     n -= step
                 time.sleep(0.05)
                 i += 3
@@ -397,6 +442,8 @@ class FM1:
                 data, used = [], 2
                 if a == "forget":
                     data, used = [int(b)], 3
+                elif a == "tune":
+                    data, used = [tune_mask(b)], 3
                 elif a == "join":
                     pw = args[i + 3] if i + 3 < len(args) and args[i + 3] not in ("wait", "wifi", "log", "screen") else None
                     data = nibbles(b) + ([0, 0] + nibbles(pw) if pw is not None else [])
