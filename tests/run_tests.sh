@@ -111,6 +111,9 @@ run smk37-analog sh -c "$CC -std=c99 -Wall -Wextra -Werror -o $OUT/smk37_analog_
 # the SMK-37's virtual MASTER (device/smk37_master.h): one save after K5's turning, never a save a detent
 run smk37-master sh -c "$CC -std=c99 -Wall -Wextra -Werror -o $OUT/smk37_master_test tests/smk37_master_test.c && \
     $OUT/smk37_master_test"
+# (FRASIL's fork) eased, as the device builds it: a step heard over a few passes, never at once, saved once after
+run smk37-master-eased sh -c "$CC -std=c99 -Wall -Wextra -Werror -DSMK_MASTER_EASE=1 -o $OUT/smk37_master_eased \
+    tests/smk37_master_test.c && $OUT/smk37_master_eased"
 # the same with app.h APP_STORE_BOUNCE (one page of RAM for the store): the same results, the same flash byte for byte
 run storage-bounce sh -c "$CC -O2 -w -DAPP_STORE_BOUNCE=1 -o $OUT/storage_bounce_test tests/storage_test.c && \
     $OUT/storage_bounce_test > $OUT/storage_bounce.txt && $OUT/storage_test > $OUT/storage_plain.txt && \
