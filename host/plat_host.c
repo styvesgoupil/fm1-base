@@ -2563,8 +2563,8 @@ static void usb_rec_put(const int32_t *x, uint32_t n)
             fwrite(b, 1, FM1B_UAC_24 ? 3u : 2u, usb_rec_f);
         }
 }
-static uint32_t rd16(const uint8_t *p) { return p[0] | (uint32_t)p[1] << 8; }
-static uint32_t rd32(const uint8_t *p) { return rd16(p) | rd16(p + 2) << 16; }
+static uint32_t wav_rd16(const uint8_t *p) { return p[0] | (uint32_t)p[1] << 8; }
+static uint32_t wav_rd32(const uint8_t *p) { return wav_rd16(p) | wav_rd16(p + 2) << 16; }
 static int usb_play_open(const char *path)          /* 0, or -1: no stereo 44.1 kHz PCM WAV of 16 or 24 bits there */
 {
     FILE *f = fopen(path, "rb");
@@ -2583,10 +2583,10 @@ static int usb_play_open(const char *path)          /* 0, or -1: no stereo 44.1 
     }
     fclose(f);
     while (at + 8u <= (uint32_t)len) {                  /* the chunks: fmt, then data */
-        uint32_t sz = rd32(w + at + 4);
+        uint32_t sz = wav_rd32(w + at + 4);
         if (!memcmp(w + at, "fmt ", 4) && sz >= 16u) {
-            uint32_t fmt = rd16(w + at + 8);
-            nch = rd16(w + at + 10), rate = rd32(w + at + 12), bits = rd16(w + at + 22);
+            uint32_t fmt = wav_rd16(w + at + 8);
+            nch = wav_rd16(w + at + 10), rate = wav_rd32(w + at + 12), bits = wav_rd16(w + at + 22);
             if (fmt != 1 && fmt != 0xFFFE)
                 nch = 0;
         } else if (!memcmp(w + at, "data", 4) && nch == 2 && rate == 44100 && (bits == 16 || bits == 24)) {
@@ -2597,7 +2597,7 @@ static int usb_play_open(const char *path)          /* 0, or -1: no stereo 44.1 
             usb_play_buf = malloc(sizeof(int32_t) * 2u * (usb_play_n ? usb_play_n : 1u));
             for (i = 0; usb_play_buf && i < 2u * usb_play_n; i++) {
                 const uint8_t *q = d + i * (bits / 8u);
-                int32_t v = bits == 16 ? (int32_t)(int16_t)rd16(q) * 256
+                int32_t v = bits == 16 ? (int32_t)(int16_t)wav_rd16(q) * 256
                                        : (int32_t)((uint32_t)q[0] << 8 | (uint32_t)q[1] << 16 | (uint32_t)q[2] << 24) >> 8;
                 usb_play_buf[i] = FM1B_UAC_OUT_24 ? v : (int32_t)((uint32_t)v & ~0xFFu);   /* (16 bits on the wire) */
             }
