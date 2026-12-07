@@ -123,6 +123,16 @@ void plat_dim_ns(uint32_t ns);
  * while plat_play_red(1) */
 void plat_leds(uint32_t buttons, uint32_t keys);
 void plat_glow(int on);
+/* The screen's backlight: lit on `level` of every 16 ticks of the 10 kHz scan, PLAT_BACKLIGHT_MIN (4, a quarter) ..
+ * PLAT_BACKLIGHT_FULL (16, the default); a level outside is taken as the nearest. No lower level and no off: the FM-1's
+ * backlight driver latches off when it is dark for over ~0.5 ms, until a power-off. It dims without a colour shift and
+ * costs the keys nothing. For a GLOBAL setting such as 25 / 50 / 75 / 100 %, use 4, 8, 12, 16 and save it with the
+ * app's settings: the platform keeps no level, and every start is full until the app sets one. The crash screen is
+ * always full. The host simulator keeps it (expect backlight), the browser emulator dims its screen with it */
+#define PLAT_BACKLIGHT_MIN 4u
+#define PLAT_BACKLIGHT_FULL 16u
+void plat_backlight(uint32_t level);
+uint32_t plat_backlight_level(void);
 void plat_play_red(int red);
 
 /* MIDI: 4-byte USB-MIDI event packets (byte 0 = cable / CIN, then status, data 1, data 2). In from USB, the TRS jack

@@ -316,6 +316,23 @@ static void sd_begin(void)
 
 static void sd_end(void) { fm1_sd_close(lcd_baud_run); }   /* (the panel's clock: lcd.c) */
 
+/* Before the panel's first command (lcd.c lcd_init). A card still in SD mode from power-on reads its CMD line, which
+ * is the panel's data line, whatever its CS says, so the panel's traffic reaches it as SD-mode commands; some cards
+ * are then left refusing ACMD41 (0x05) until they lose power (m-bootloader#44). CMD0 with the card selected puts it in
+ * SPI mode, where it hears only what it is selected for. A few ms; with no card, no harm. Then SPI1 at the panel's
+ * set-up clock again (lcd_baud). */
+static void sd_wake(uint32_t lcd_baud) __attribute__((unused));   /* (unused in the SD tests) */
+static void sd_wake(uint32_t lcd_baud)
+{
+    uint32_t i;
+    fm1_sd_open(SD_BAUD_SLOW);
+    for (i = 0; i < 10; i++)
+        fm1_sd_xfer(0xFFu);                /* >= 74 clocks, deselected */
+    for (i = 0; i < 4 && sd_cmd(0, 0) != SD_R1_IDLE; i++)
+        ;
+    fm1_sd_close(lcd_baud);
+}
+
 static int sd_init(void)                   /* the card from power-on (or any state) to ready, at 400 kHz */
 {
     uint8_t r = 0xFFu, o[16];
@@ -822,6 +839,16 @@ static void sd_unpark(void)                /* a parked write's session again (th
     fm1_sd_select(1);
 }
 
+/* An app's write is ended when the LCD borrows the bus, as a read is (stop token, busy waited for); the next
+ * plat_sd_write_next opens another at sds.wnext. Parking it instead (CS let go with the CMD25 still open, the session
+ * taken up again after the LCD's transfer) saves a stop and a CMD25 a redraw, but an m-card's card took it as the
+ * end of the transaction: its next block refused, every open after refused until a new start (fm1-base#109, by
+ * jvitkauskas). SPI mode holds CS for the whole transaction, busy aside. FM1B_SD_PARK 1 parks, for a card known to
+ * take it. */
+#ifndef FM1B_SD_PARK
+#define FM1B_SD_PARK 0
+#endif
+
 static void sd_streams_end(int lend)       /* sd_bus_release (lend 0), sd_bus_lend (1) */
 {
     int w, rc;
@@ -830,7 +857,7 @@ static void sd_streams_end(int lend)       /* sd_bus_release (lend 0), sd_bus_le
             return;
         sd_unpark();
     }
-    if (lend && sds.mode == SDS_WRITE && sda.mode == SDS_WRITE && !sds.dma && !sds.wabort &&
+    if (FM1B_SD_PARK && lend && sds.mode == SDS_WRITE && sda.mode == SDS_WRITE && !sds.dma && !sds.wabort &&
         (!sds.busy || sd_ready(SD_BUSY_MS))) {   /* (a busy card selected between the LCD's transfers would hold its
                                                   * DO, the panel's D/C, low against it) */
         sds.busy = 0;
