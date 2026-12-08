@@ -70,7 +70,7 @@ class Dev {
       if (addr >= 0xE0000000) {
         const next = this.plan.shift();
         setTimeout(() => this.p.down(), 20);
-        if (next) setTimeout(() => this.on(next[0], next[1]), 1500);
+        if (next) setTimeout(() => this.on(next[0], next[1]), next[2] ?? 1500);   // (next[2]: ms, card #339)
         return;
       }
       this.request(...this.queue.shift());
@@ -157,7 +157,35 @@ for (const [back, want] of [["FM-1_7010400", "done"], ["FM-1_7010300", "mismatch
         "other gear and the loopback: three HELLOs, nothing else");
 }
 
-// 6. the package's checksums
+// 6. M-VAVE's V15 slow to bring the update loader up after step 1 (FRASIL card #339, styvesgoupil/frasil#12: a bit over
+// the 30 s waited then, and a second try finished it): the default waits a minute; a loader up late is waited for;
+// past the wait, the page says to press Install again (replugging only if still not found), and that press finishes
+{
+  check(new Updater(midi([])).loaderMs >= 60000, "the update loader waited for a minute (V15 took a bit over 30 s)");
+  const PRODUCT = "FM-1_7010400";
+  const late = async (loaderMs) => {      // (its loader up 4.5 s after step 1: the wait starts 3 s after it)
+    const a = port("FM-1"), l = port("Felucca Update");
+    new Dev(a, "FM-1_015", [[l, "ota-FM-1_900", 4500], [a, PRODUCT]]);
+    const up = new Updater(midi([a, l]));
+    up.pause = 0;
+    up.loaderMs = loaderMs;
+    let got = null, err = null;
+    try { got = await up.install(image, PRODUCT, () => {}); } catch (e) { err = e; }
+    return { up, got, err };
+  };
+  const [waited, short] = await Promise.all([late(3000), late(500)]);
+  check(!waited.err && waited.got === PRODUCT,
+        `from V15, its loader up late: installed in one press (${waited.err ? waited.err.code : waited.got})`);
+  const msg = short.err ? short.err.message : "";
+  check(short.err && short.err.code === "noloader" && msg.includes("Press Install again") &&
+        msg.includes("Replug the USB cable only if it is still not found"), "... up after the whole wait: noloader, press Install again");
+  await new Promise((r) => setTimeout(r, 1500));
+  let done = null, err = null;
+  try { done = await short.up.resume(image, null, PRODUCT); } catch (e) { err = e; }
+  check(done === true && !err, `... pressed again: the write finished from update mode (${err ? err.code : done})`);
+}
+
+// 7. the package's checksums
 {
   let ok = true;
   try { checkUfw(image); } catch (_) { ok = false; }

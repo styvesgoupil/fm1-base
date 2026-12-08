@@ -62,10 +62,12 @@ TABLE, TABLE_END = 0xD0000000, 0xE0000000
 BLOCKS, BLK, KEEP = 20, 0x30, 0x2F
 LOADER_MARK = b"FELUCCA-LOADER-1"
 
-# seconds; the tests shorten them
+# seconds; the tests shorten them. wait_loader: M-VAVE's own firmware (V15) can take more than 30 s to bring the update
+# loader up (FRASIL card #339, styvesgoupil/frasil#12); the wait ends as soon as it answers, so only a failed install
+# waits it out
 DELAY = {"open": 0.3, "start": 2.0, "start_fast": 0.05, "fast_hello": 0.5, "reply": 0.01, "loader": 3.0, "reboot": 3.0,
          "retry": 1.0, "poll": 1.0, "hs": 1.0, "hs_full": 0.6, "idle_check": 8.0, "idle_write": 180.0,
-         "wait_loader": 30.0, "wait_reboot": 40.0, "settle": 15.0, "hello": fm1ports.TIMEOUT}
+         "wait_loader": 60.0, "wait_reboot": 40.0, "settle": 15.0, "hello": fm1ports.TIMEOUT}
 
 # M-VAVE's FM1 Open firmware (V10, 2026-10): its updater takes only a package it has been told about
 # first (cmd 49 reads its state, cmd 50 arms it with the image length and the package's SHA-256); then
@@ -495,8 +497,9 @@ class Updater:
         time.sleep(DELAY["loader"])
         ota = self.wait_for(lambda i: i.loader, DELAY["wait_loader"])
         if not ota:
-            raise InstallError("noloader", "the update loader did not appear. Replug the USB cable and "
-                                           "run the install again: the FM-1 stays in update mode until it is done")
+            raise InstallError("noloader", "the update loader did not appear yet. Run the install again: the FM-1 "
+                                           "stays in update mode until it is done. Replug the USB cable only if it "
+                                           "is still not found")
         return ota
 
     def fast_hello(self, link):

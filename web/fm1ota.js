@@ -290,6 +290,9 @@ export class Updater {
     this.answered = new Set();              // ports found by answering() (a page may remember them, as the user's picks)
     this.classic = false;                   // never the fast install (write)
     this.pause = 10;                        // ms before each answer of the classic protocol (tests: 0)
+    // ms to wait for the update loader after step 1: M-VAVE's own firmware (V15) can take more than 30 s to bring it up
+    // (FRASIL card #339, styvesgoupil/frasil#12); the wait ends as soon as it answers (tests: shorter)
+    this.loaderMs = 60000;
   }
 
   setNames(list) { this.names = [...PORT_NAMES, ...list.map((x) => String(x).trim().toLowerCase()).filter(Boolean)]; }
@@ -441,8 +444,8 @@ export class Updater {
     if (!s1.finished) throw fail(s1.lost ? "lost" : "stopped", `the device ${s1.lost ? "was disconnected" : "stopped"} after ${s1.served} requests: nothing was written`);
     step("loader");
     await sleep(3000);
-    const ota = await this.waitFor(IS_OTA, 30000);
-    if (!ota) throw fail("noloader", "the update loader did not appear. Replug the USB cable and press Install again: the device stays in update mode until it is finished.");
+    const ota = await this.waitFor(IS_OTA, this.loaderMs);
+    if (!ota) throw fail("noloader", "the update loader did not appear yet. Press Install again: the device stays in update mode until it is finished. Replug the USB cable only if it is still not found.");
     const s2 = await this.write(ota, image, step);
     if (!s2.finished) throw fail(s2.lost ? "lost" : "stopped", `the loader ${s2.lost ? "was disconnected" : "stopped"} after ${s2.served} requests. Replug and press Install again to resume.`);
     step("reboot");

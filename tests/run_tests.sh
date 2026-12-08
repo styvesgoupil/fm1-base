@@ -206,8 +206,8 @@ run usb-serial-c sh -c "$CC -std=c99 -O2 -Wall -Wextra -Werror -Idevice -o $OUT/
 # the check on an app's RAM code (tools/ramcode.py, plat.h PLAT_RAM_CODE): RAM -> RAM passes, into XIP fails
 run ramcode "$PY" tests/ramcode_test.py
 # the web installer's m-bootloader step (web/fm1ota.js installBoot) against a simulated FM-1, and finding the FM-1 by
-# its port (unusual names, the loader under a new name, M-VAVE's Open firmware, resume's check, package checksums),
-# and writing the resource region after it
+# its port (unusual names, the loader under a new name, M-VAVE's Open firmware, resume's check, a loader slow to come
+# up, package checksums), and writing the resource region after it
 if command -v node >/dev/null 2>&1; then
     run installer-boot node tests/installer_boot_test.mjs web/m-bootloader/fm1-uboot-2.4.fwsc
     run installer-ports node tests/installer_ports_test.mjs web/m-bootloader/fm1-uboot-2.4.fwsc

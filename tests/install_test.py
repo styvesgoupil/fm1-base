@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import fm1_install as I  # noqa: E402
 
+WAIT_LOADER = I.DELAY["wait_loader"]   # (the installer's own, before the tests shorten it)
 I.DELAY.update(open=0, start=0.01, start_fast=0.01, fast_hello=0.05, reply=0, loader=0.01, reboot=0.01, retry=0.02, poll=0.05, hs=0.1, hs_full=0.1,
                idle_check=0.4, idle_write=0.4, wait_loader=2, wait_reboot=2, settle=1)
 failed = 0
@@ -68,8 +69,10 @@ class FakeFM1:
     """a MIDI backend with one FM-1 on it"""
 
     def __init__(self, image, identity="FM-1_015", name="FM-1", unplug_after=None, after_write="FM-1_900",
-                 stall_after=None, bad_addr=None, refuse_arm=False, new_ota=(), jedec=0, loader="ota-FM-1_900", deaf=0):
+                 stall_after=None, bad_addr=None, refuse_arm=False, new_ota=(), jedec=0, loader="ota-FM-1_900", deaf=0,
+                 loader_after=0):
         self.image, self.unplug_after, self.after_write, self.loader = image, unplug_after, after_write, loader
+        self.loader_after = loader_after         # (s: the loader up that long after step 1, no port meanwhile: card #339)
         self.new_ota, self.jedec = set(new_ota), jedec   # identities whose ota.c cuts the plain answer; bsp#29's bytes
         self.refuse_arm, self.armed, self.arms = refuse_arm, False, []
         self.stall_after, self.bad_addr = stall_after, bad_addr
@@ -84,6 +87,11 @@ class FakeFM1:
             self.identity, self.name, self.connected = identity, name, True
             self.deaf_left = self.deaf if identity == self.after_write else 0
             self.waiting, self.queue = None, []
+
+    def gone(self):
+        with self.lock:
+            self.gen += 1
+            self.connected = False
 
     def input_names(self):
         return [self.name] if self.connected else []
@@ -145,7 +153,9 @@ class FakeFM1:
             if self.stall_after and self.served >= self.stall_after:
                 return
             if addr == I.FINISH_CHECK:
-                threading.Timer(0.05, self.boot, (self.loader, "Felucca Update")).start()
+                if self.loader_after:
+                    threading.Timer(0.05, self.gone).start()
+                threading.Timer(self.loader_after or 0.05, self.boot, (self.loader, "Felucca Update")).start()
             elif addr == I.FINISH_WRITE:
                 threading.Timer(0.05, self.boot, (self.after_write, "Felucca")).start()
             else:
@@ -366,6 +376,29 @@ def errors():
     ok(rc == 2, "missing file -> exit 2")
 
 
+def slow_loader():
+    """M-VAVE's V15 slow to bring the update loader up after step 1 (FRASIL card #339, styvesgoupil/frasil#12: a bit
+    over the 30 s waited then, and a second run finished the install): waited for; past the wait, the install says to
+    run it again (replugging only if it is still not found), and the second run finishes the write"""
+    ok(WAIT_LOADER >= 60, f"the update loader waited for {WAIT_LOADER:.0f} s (V15 took a bit over 30)")
+    raw = package()
+    image = I.logical_image(raw)
+    p = pkgfile("ok.fwsc", raw)
+    wait = I.DELAY["wait_loader"]
+    dev = FakeFM1(image, loader_after=wait * 0.6)
+    rc, out, err = cli([p, "--yes"], dev)
+    ok(rc == 0 and dev.bad == 0 and "done: the FM-1 runs FM-1_900" in out,
+       "from V15, its loader up late (36 s of the 60): installed in one run")
+    dev = FakeFM1(image, loader_after=wait + 0.5)
+    rc, out, err = cli([p, "--yes"], dev)
+    ok(rc == 5 and "Run the install again" in err and "Replug the USB cable only if it is still not found" in err,
+       "... up after the whole wait: exit 5, run the install again")
+    time.sleep(0.8)                                  # (a moment later, as the reporter)
+    rc, out, err = cli([p, "--yes"], dev)
+    ok(rc == 0 and dev.bad == 0 and dev.upgrades == 2 and "update mode" in out and "done: the FM-1 runs FM-1_900" in out,
+       "... run again: the write finished from update mode")
+
+
 def from_open():
     """M-VAVE's FM1 Open firmware: back to M-VAVE's own firmware (any version) only, after arming its updater"""
     sha = lambda raw: __import__("hashlib").sha256(raw).digest()
@@ -439,6 +472,7 @@ def against_js():
 wire()
 installs()
 errors()
+slow_loader()
 from_open()
 smk37()
 against_js()
